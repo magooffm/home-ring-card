@@ -2,3 +2,8 @@ node_modules/
 .DS_Store
 Thumbs.db
 *.log
+
+# ESPHome (knob)
+knob/esphome/secrets.yaml
+knob/esphome/.esphome/
+__pycache__/
