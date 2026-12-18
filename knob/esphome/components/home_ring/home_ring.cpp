@@ -910,6 +910,13 @@ void HomeRing::open_slot_(int slot) {
     this->screen_ = ROOM;
     this->group_ = -1;
     this->sel_ = 0;
+    if (this->rooms_[slot].items.size() == 1) {
+      // a room with one thing: straight to it
+      this->slot_ = 0;
+      this->page_ = 0;
+      this->screen_ = ADJUST;
+      this->adj_ = this->current_value_();
+    }
   } else {
     this->sel_ = slot;
     int i = this->slot_item_(slot);
@@ -934,7 +941,11 @@ void HomeRing::back_() {
   if (millis() - this->last_swipe_ < 400)
     return;  // the end of a swipe, not a tap
   bool lone = this->group_ >= 0 && this->items_[this->group_].members.size() == 1;
-  if (this->screen_ == ADJUST && !lone) {
+  bool lone_room = this->group_ < 0 && this->rooms_[this->room_].items.size() == 1;
+  if (this->screen_ == ADJUST && lone_room) {
+    this->screen_ = HOME;
+    this->sel_ = this->room_;
+  } else if (this->screen_ == ADJUST && !lone) {
     this->screen_ = ROOM;
     this->sel_ = this->slot_;
   } else if ((this->screen_ == ROOM || this->screen_ == ADJUST) && this->group_ >= 0) {
@@ -1432,7 +1443,7 @@ void HomeRing::render_browse_() {
       lv_label_set_text(this->hub_sub_, "");
     }
     if (!std::isnan(this->outside_))
-      snprintf(b, sizeof(b), "%.1f° outside", this->outside_);
+      snprintf(b, sizeof(b), "%.1f°", this->outside_);
     else
       b[0] = 0;
     lv_label_set_text(this->hub_foot_, b);
@@ -1440,7 +1451,7 @@ void HomeRing::render_browse_() {
     bool batt = this->battery_ != nullptr && this->battery_->has_state() && !std::isnan(this->battery_->state);
     show(this->hub_batt_, batt);
     if (batt) {
-      snprintf(b, sizeof(b), "Battery %.0f %%", this->battery_->state);
+      snprintf(b, sizeof(b), "%.0f %%", this->battery_->state);
       lv_label_set_text(this->hub_batt_, b);
       lv_obj_set_style_text_color(this->hub_batt_, lv_color_hex(this->battery_->state < 10 ? 0xFF4D4D : DIM), 0);
     }
@@ -1601,7 +1612,7 @@ void HomeRing::render_adjust_() {
     btns = {{A_UP, false}, {A_STOP, false}, {A_DOWN, false}};
   else if (k == SPEAKER)
     btns = {{A_PREV, false}, {A_PLAY, it->on}, {A_NEXT, false}};
-  static const float AT1[] = {180}, AT2[] = {168, 192}, AT3[] = {157, 180, 203};
+  static const float AT1[] = {180}, AT2[] = {192, 168}, AT3[] = {203, 180, 157};  // left to right
   const float *at = btns.size() == 1 ? AT1 : btns.size() == 2 ? AT2 : AT3;
   for (int bi = 0; bi < 3; bi++) {
     bool used = bi < (int) btns.size();
@@ -1635,6 +1646,11 @@ void HomeRing::dump_config() {
   ESP_LOGCONFIG(TAG, "Home Ring: %s", this->summary_.c_str());
   ESP_LOGCONFIG(TAG, "  Outside temperature: %s (%.1f)",
                 this->outside_entity_.empty() ? "not set in the script" : this->outside_entity_.c_str(), this->outside_);
+  for (const Room &r : this->rooms_)
+    ESP_LOGCONFIG(TAG, "  Room %s: %u things", r.name.c_str(), (unsigned) r.items.size());
+  for (const Item &it : this->items_)
+    if (!it.members.empty())
+      ESP_LOGCONFIG(TAG, "  Group %s (room %d): %u lights", it.name.c_str(), it.room, (unsigned) it.members.size());
 }
 
 }  // namespace home_ring
