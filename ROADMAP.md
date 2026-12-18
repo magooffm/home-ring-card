@@ -71,6 +71,16 @@ The ring on the knob (`knob/esphome`) draws at about 10 frames a second while it
 - **Draw the ring ourselves:** work out each pixel's angle and distance from the centre once at start-up; each frame, colour every pixel from a small table of which slice owns which angle, with smoothed edges. LVGL then only draws the text, the centre and the buttons on top. Estimated 35–45 ms a frame, two to two and a half times smoother.
 - Already tried: drawing in small strips in internal RAM is slower (each arc is set up again for every strip); room names written level instead of rotated saved about a third.
 
+### Knob: panels of settings
+
+For things run by helpers rather than devices, such as a party mode with its own switch, choices and numbers per room.
+
+- **A panel:** a switch plus a list of settings (`input_select` choices, `input_number` values), each setting optionally shown only when another one has a certain value (for example colour pages only when the palette is "custom").
+- **On the knob:** the panel's switch is the button at the bottom; each setting is a page to swipe to. A choice splits the arc into one segment per option, with the option's name in the centre; a number is an arc like brightness. Colour names tint the arc.
+- **Several panels of one kind** (one per room) open as a ring from one slice, with a dot for each one that is on.
+- **Set up in your copy of the script**, like the outside temperature, so no entity names live in the repo; a loop covers helpers that follow a naming pattern.
+- Keep the panels' data out of internal RAM: a panel can mean a dozen subscriptions.
+
 ### Smaller things
 
 - Full name of a cut-off slice on hover or touch, shown in the centre.
