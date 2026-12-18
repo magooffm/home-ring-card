@@ -120,6 +120,11 @@ static void set_wedge(lv_obj_t *w, float a0, float a1, int r0, int r1, uint32_t 
     lv_arc_set_bg_angles(w, lv_deg(a0), lv_deg(a1));
   show(w, true);
 }
+// Memory in the 8 MB PSRAM: the internal RAM is small, and the knob follows hundreds of values
+static void *ps_alloc(size_t n) {
+  void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p != nullptr ? p : malloc(n);
+}
 static float parse_num(const std::string &s, size_t from, size_t *next = nullptr) {
   size_t i = s.find_first_of("-0123456789.", from);
   if (i == std::string::npos)
@@ -232,6 +237,21 @@ bool HomeRing::set_rooms(const std::string &text) {
     keep_state(it, this->items_[old->second[0]]);
   }
 
+  // the outside temperature sensor for the home screen, if the script names one
+  std::string outside = doc["o"] | "";
+  bool late_outside = false;
+  if (!outside.empty() && outside != this->outside_entity_) {
+    this->outside_entity_ = outside;
+    char *entity = (char *) ps_alloc(outside.size() + 1);
+    memcpy(entity, outside.c_str(), outside.size() + 1);
+    this->outside_cstr_ = entity;
+    api::global_api_server->subscribe_home_assistant_state(entity, nullptr, [this](StringRef v) {
+      std::string s = v.str();
+      this->outside_ = parse_num(s, 0);
+      this->dirty_ = true;
+    });
+    late_outside = true;
+  }
   this->floors_ = std::move(nf);
   this->rooms_ = std::move(nr);
   this->items_ = std::move(ni);
@@ -240,7 +260,7 @@ bool HomeRing::set_rooms(const std::string &text) {
   for (size_t i = 0; i < this->items_.size(); i++)
     this->by_entity_[this->items_[i].entity].push_back(i);
 
-  bool late = false;
+  bool late = late_outside;
   for (size_t i = 0; i < this->items_.size(); i++)
     late |= this->subscribe_(i);
   char buf[80];
@@ -270,11 +290,6 @@ bool HomeRing::set_rooms(const std::string &text) {
 
 enum Field : uint8_t { F_STATE, F_BRI, F_CT, F_HS, F_POS, F_VOL, F_TITLE, F_CUR, F_TARGET, F_VALVE };
 
-// Memory in the 8 MB PSRAM: the internal RAM is small, and the knob follows hundreds of values
-static void *ps_alloc(size_t n) {
-  void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  return p != nullptr ? p : malloc(n);
-}
 // what a subscription's callback needs, one pointer, so the callback is stored without a heap copy
 struct SubCtx {
   HomeRing *ring;
@@ -788,11 +803,18 @@ void HomeRing::button_(Action action) {
       this->adj_ = this->current_value_();
       break;
     case A_MEMBERS:
-      // the group's own lights, as a ring like a room's
+      // the group's own lights, as a ring like a room's; with only one light, straight to it
       this->group_ = i;
       this->group_slot_ = this->slot_;
-      this->screen_ = ROOM;
       this->sel_ = 0;
+      if (this->items_[i].members.size() == 1) {
+        this->slot_ = 0;
+        this->page_ = 0;
+        this->screen_ = ADJUST;
+        this->adj_ = this->current_value_();
+      } else {
+        this->screen_ = ROOM;
+      }
       break;
     case A_UP:
     case A_STOP:
@@ -847,6 +869,13 @@ void HomeRing::turn(int steps) {
     if (n == 0)
       return;
     this->sel_ = ((this->sel_ + steps) % n + n) % n;
+    // the ring glides to its new place in the direction of the turn: drawn shifted back by the steps
+    // taken, and the shift eases away (a jump of half the ring, with 2 slices, looks the same either way)
+    if (n > 1) {
+      float sel_w = n <= 5 ? 360.0f / n : 64, other = (360 - sel_w) / (n - 1);
+      // turning adds to how far the ring still has to go: a quick spin builds up and runs on longer
+      this->anim_off_ = std::max(-360.0f, std::min(360.0f, this->anim_off_ + steps * other));
+    }
     this->feedback_kind_(0);
     this->dirty_ = true;
     return;
@@ -904,10 +933,11 @@ void HomeRing::open_slot_(int slot) {
 void HomeRing::back_() {
   if (millis() - this->last_swipe_ < 400)
     return;  // the end of a swipe, not a tap
-  if (this->screen_ == ADJUST) {
+  bool lone = this->group_ >= 0 && this->items_[this->group_].members.size() == 1;
+  if (this->screen_ == ADJUST && !lone) {
     this->screen_ = ROOM;
     this->sel_ = this->slot_;
-  } else if (this->screen_ == ROOM && this->group_ >= 0) {
+  } else if ((this->screen_ == ROOM || this->screen_ == ADJUST) && this->group_ >= 0) {
     // from a group's lights back to the group
     this->group_ = -1;
     this->slot_ = this->group_slot_;
@@ -981,6 +1011,35 @@ void HomeRing::on_gesture_(lv_event_t *e) {
 
 void HomeRing::setup() { this->build_(); }
 
+void HomeRing::on_refr_(lv_event_t *e) {
+  auto *self = static_cast<HomeRing *>(lv_event_get_user_data(e));
+  uint32_t now = micros();
+  lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_REFR_START) {
+    self->refr_start_ = now;
+    return;
+  }
+  if (code == LV_EVENT_FLUSH_START) {
+    self->flush_start_ = now;
+    return;
+  }
+  if (code == LV_EVENT_FLUSH_FINISH) {
+    self->flush_sum_ += now - self->flush_start_;
+    return;
+  }
+  uint32_t us = now - self->refr_start_;
+  self->refr_sum_ += us;
+  self->refr_max_ = std::max(self->refr_max_, us);
+  self->refr_n_++;
+  if (millis() - self->refr_log_ >= 1000) {
+    ESP_LOGV(TAG, "Drew %u frames in the last second: %.1f ms each (%.1f ms sending), longest %.1f ms",
+             (unsigned) self->refr_n_, self->refr_sum_ / 1000.0f / self->refr_n_,
+             self->flush_sum_ / 1000.0f / self->refr_n_, self->refr_max_ / 1000.0f);
+    self->refr_log_ = millis();
+    self->refr_n_ = self->refr_sum_ = self->refr_max_ = self->flush_sum_ = 0;
+  }
+}
+
 static lv_obj_t *make_round(lv_obj_t *parent, int size, uint32_t bg) {
   lv_obj_t *o = make_box(parent);
   lv_obj_set_size(o, size, size);
@@ -1010,11 +1069,13 @@ void HomeRing::build_() {
   lv_obj_set_size(this->browse_, 360, 360);
   lv_obj_add_flag(this->browse_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(this->browse_, on_browse_click_, LV_EVENT_CLICKED, this);
-  this->outline_ = make_wedge(this->browse_);
   for (int i = 0; i < MAX_SLICES; i++) {
     this->band_[i] = make_wedge(this->browse_);
     this->slice_[i] = make_wedge(this->browse_);
   }
+  // the selected slice and its outline are drawn above the others, so no neighbour covers the outline
+  this->outline_ = make_wedge(this->browse_);
+  this->sel_slice_ = make_wedge(this->browse_);
   for (int i = 0; i < MAX_SLICES; i++) {
     this->icon_[i] = make_label(this->browse_, this->f_icons_, TEXT);
     show(this->icon_[i], false);
@@ -1030,8 +1091,6 @@ void HomeRing::build_() {
     lv_obj_set_width(this->name_[i], NAME_W);
     lv_label_set_long_mode(this->name_[i], LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_opa(this->name_[i], LV_OPA_80, 0);
-    lv_obj_set_style_transform_pivot_x(this->name_[i], NAME_W / 2, 0);
-    lv_obj_set_style_transform_pivot_y(this->name_[i], lv_font_get_line_height(this->f_small_) / 2, 0);
     show(this->name_[i], false);
   }
   this->pointer_ = make_label(this->browse_, this->f_icons_, TEXT);
@@ -1068,6 +1127,8 @@ void HomeRing::build_() {
   lv_obj_set_style_pad_top(foot, 4, 0);
   this->hub_dot_ = make_round(foot, 8, DIM);
   this->hub_foot_ = make_label(foot, this->f_small_, DIM);
+  this->hub_batt_ = make_label(this->hub_, this->f_small_, DIM);
+  show(this->hub_batt_, false);
 
   // ----- adjust: one thing. The knob sets the value; touch only goes back, switches pages and presses
   // the buttons -----
@@ -1168,17 +1229,51 @@ void HomeRing::build_() {
   this->pill_text_ = make_label(this->pill_, this->f_text_, TEXT);
   lv_obj_center(this->pill_text_);
 
+  // how long the display takes to draw a frame, logged while it is busy (for tuning the glide)
+  lv_display_t *disp = lv_display_get_default();
+  lv_display_add_event_cb(disp, on_refr_, LV_EVENT_REFR_START, this);
+  lv_display_add_event_cb(disp, on_refr_, LV_EVENT_REFR_READY, this);
+  lv_display_add_event_cb(disp, on_refr_, LV_EVENT_FLUSH_START, this);
+  lv_display_add_event_cb(disp, on_refr_, LV_EVENT_FLUSH_FINISH, this);
+
   lv_screen_load(this->scr_);
   this->built_ = true;
   this->dirty_ = true;
 }
 
+float HomeRing::anim_offset_() const { return this->anim_off_; }
+
+// the ring closes a fixed share of the remaining distance each moment: quick at first, settling gently, and
+// a long way to go (a fast spin) takes longer
+void HomeRing::glide_() {
+  uint32_t now = millis();
+  float dt = std::min<uint32_t>(now - this->anim_last_, 100);
+  this->anim_last_ = now;
+  if (this->anim_off_ == 0)
+    return;
+  this->anim_off_ *= expf(-dt / GLIDE_TAU_MS);
+  if (std::fabs(this->anim_off_) < 0.5f)
+    this->anim_off_ = 0;
+  this->dirty_ = true;
+}
+
 void HomeRing::loop() {
-  if (!this->built_ || !this->dirty_)
+  if (!this->built_)
+    return;
+  this->glide_();
+  // the clock on the home screen: redraw when the minute changes
+  if (this->clock_ != nullptr && this->screen_ == HOME) {
+    ESPTime t = this->clock_->now();
+    if (t.is_valid() && t.minute != this->last_minute_) {
+      this->last_minute_ = t.minute;
+      this->dirty_ = true;
+    }
+  }
+  if (!this->dirty_)
     return;
   uint32_t now = millis();
-  if (now - this->last_render_ < 30)
-    return;  // at most ~30 redraws a second; a fast knob is drawn at its latest step
+  if (now - this->last_render_ < 15)
+    return;  // no more often than the display refreshes (16 ms); a fast knob is drawn at its latest step
   this->last_render_ = now;
   this->dirty_ = false;
   this->render_();
@@ -1200,15 +1295,15 @@ void HomeRing::span_(int i, int n, float sel_w, float &a0, float &a1) const {
     a1 = 180;
     return;
   }
+  // LVGL draws arcs at whole degrees: each edge is rounded once, and the whole ring moves by whole degrees
+  // while it glides, so the slices keep their shape and never overlap
+  float off = roundf(this->anim_offset_());
   int k = ((i - this->sel_) % n + n) % n;
-  if (k == 0) {
-    a0 = -sel_w / 2;
-    a1 = sel_w / 2;
-    return;
-  }
   float other = (360 - sel_w) / (n - 1);
-  a0 = sel_w / 2 + (k - 1) * other;
-  a1 = a0 + other;
+  float b0 = k == 0 ? -sel_w / 2 : sel_w / 2 + (k - 1) * other;
+  float b1 = k == 0 ? sel_w / 2 : b0 + other;
+  a0 = roundf(b0) + off;
+  a1 = roundf(b1) + off;
 }
 
 void HomeRing::render_browse_() {
@@ -1220,7 +1315,7 @@ void HomeRing::render_browse_() {
   this->sel_w_ = sel_w;
   float other = n > 1 ? (360 - sel_w) / (n - 1) : 0;
   int r0 = 76, r1 = home ? 160 : 168;
-  float mid = (r0 + r1) / 2.0f, gap = n > 1 ? 0.7f : 0;
+  float mid = (r0 + r1) / 2.0f, gap = n > 1 ? 1.0f : 0;
   uint32_t sel_fill = WEDGE;
 
   for (int i = 0; i < MAX_SLICES; i++) {
@@ -1253,7 +1348,13 @@ void HomeRing::render_browse_() {
     }
     if (is_sel)
       sel_fill = fill;
-    set_wedge(this->slice_[i], a0 + gap, a1 - gap, r0, r1, fill);
+    if (is_sel) {
+      set_wedge(this->sel_slice_, a0, a1 - gap, r0, r1, fill);
+      if (n > 1)
+        set_wedge(this->outline_, a0 - gap, a1, r0 - 2, r1 + 2, TEXT);
+    } else {
+      set_wedge(this->slice_[i], a0, a1 - gap, r0, r1, fill);
+    }
     if (!home && !is_sel && other >= 16) {
       int it = this->slot_item_(i);
       bool group = it >= 0 && !this->items_[it].members.empty();
@@ -1264,13 +1365,10 @@ void HomeRing::render_browse_() {
       show(this->icon_[i], true);
     }
     if (home && !is_sel) {
-      // the name, along the slice: reading outwards on the right, inwards on the left, never upside down
-      float cc = fmodf(c + 360, 360);
-      float rot = cc <= 180 ? cc - 90 : cc + 90;
-      float rl = mid - 8;
+      // the name, level, in the middle of the slice (rotated text costs a third of every frame)
+      float rl = mid - 6;
       lv_label_set_text(this->name_[i], this->rooms_[i].name.c_str());
       lv_obj_set_style_text_color(this->name_[i], lv_color_hex(on_col(fill)), 0);
-      lv_obj_set_style_transform_rotation(this->name_[i], (int) lroundf(rot * 10), 0);
       lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, rl), py(c, rl));
       show(this->name_[i], other >= 12);
       // what is going on in the room: lights on, music playing, heating on; side by side near the rim
@@ -1289,14 +1387,14 @@ void HomeRing::render_browse_() {
     if (home) {
       int f = this->rooms_[i].floor;
       bool pf = this->rooms_[(i - 1 + n) % n].floor != f, nf = this->rooms_[(i + 1) % n].floor != f;
-      set_wedge(this->band_[i], a0 + (pf ? 1.4f : 0), a1 - (nf ? 1.4f : 0), 164, 171,
+      set_wedge(this->band_[i], a0 + (pf ? 1 : 0), a1 - (nf ? 2 : 0), 164, 171,
                 mixw(this->floors_[f].hue, 0.9f));
     }
   }
-  if (n > 1)
-    set_wedge(this->outline_, -sel_w / 2 - 0.3f, sel_w / 2 + 0.3f, r0 - 2, r1 + 2, TEXT);
-  else
+  if (n <= 1)
     show(this->outline_, false);
+  if (n == 0)
+    show(this->sel_slice_, false);
 
   // the selected slice's name and state, under the pointer
   show(this->sel_name_, n > 0);
@@ -1318,19 +1416,34 @@ void HomeRing::render_browse_() {
   std::string name;
   show(this->hub_temp_, false);
   show(this->hub_dot_, false);
+  show(this->hub_batt_, false);
   if (this->rooms_.empty()) {
     name = "Home";
     lv_label_set_text(this->hub_sub_, "No rooms yet");
     lv_label_set_text(this->hub_foot_, "");
   } else if (home) {
-    name = "Home";
-    int on = this->total_lights_on_();
-    snprintf(b, sizeof(b), "%d %s on", on, on == 1 ? "light" : "lights");
-    lv_label_set_text(this->hub_sub_, b);
-    const Floor &f = this->floors_[this->rooms_[this->sel_].floor];
-    lv_obj_set_style_bg_color(this->hub_dot_, lv_color_hex(f.hue), 0);
-    show(this->hub_dot_, true);
-    lv_label_set_text(this->hub_foot_, f.name.c_str());
+    // the time, the date, the knob's battery and the temperature outside
+    ESPTime t = this->clock_ != nullptr ? this->clock_->now() : ESPTime{};
+    if (t.is_valid()) {
+      name = t.strftime("%H:%M");
+      lv_label_set_text(this->hub_sub_, t.strftime("%a %d %b").c_str());
+    } else {
+      name = "--:--";
+      lv_label_set_text(this->hub_sub_, "");
+    }
+    if (!std::isnan(this->outside_))
+      snprintf(b, sizeof(b), "%.1f° outside", this->outside_);
+    else
+      b[0] = 0;
+    lv_label_set_text(this->hub_foot_, b);
+    // the knob's battery, below; red when it needs charging
+    bool batt = this->battery_ != nullptr && this->battery_->has_state() && !std::isnan(this->battery_->state);
+    show(this->hub_batt_, batt);
+    if (batt) {
+      snprintf(b, sizeof(b), "Battery %.0f %%", this->battery_->state);
+      lv_label_set_text(this->hub_batt_, b);
+      lv_obj_set_style_text_color(this->hub_batt_, lv_color_hex(this->battery_->state < 10 ? 0xFF4D4D : DIM), 0);
+    }
   } else if (this->group_ >= 0) {
     const Item &g = this->items_[this->group_];
     name = g.name;
@@ -1358,7 +1471,8 @@ void HomeRing::render_browse_() {
     lv_label_set_text(this->hub_foot_, "‹ back");
   }
   lv_label_set_text(this->hub_name_, name.c_str());
-  lv_obj_set_style_text_font(this->hub_name_, name.size() > 10 ? this->f_name_ : this->f_title_, 0);
+  lv_obj_set_style_text_font(this->hub_name_, home && !this->rooms_.empty() ? this->f_clock_
+                                              : name.size() > 10 ? this->f_name_ : this->f_title_, 0);
 }
 
 void HomeRing::render_adjust_() {
@@ -1517,7 +1631,11 @@ void HomeRing::render_adjust_() {
   }
 }
 
-void HomeRing::dump_config() { ESP_LOGCONFIG(TAG, "Home Ring: %s", this->summary_.c_str()); }
+void HomeRing::dump_config() {
+  ESP_LOGCONFIG(TAG, "Home Ring: %s", this->summary_.c_str());
+  ESP_LOGCONFIG(TAG, "  Outside temperature: %s (%.1f)",
+                this->outside_entity_.empty() ? "not set in the script" : this->outside_entity_.c_str(), this->outside_);
+}
 
 }  // namespace home_ring
 }  // namespace esphome

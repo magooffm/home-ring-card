@@ -12,6 +12,8 @@ Keep the `components` folder next to the YAML: the ESPHome dashboard needs it th
 - Turn to choose, tap a slice to open it, tap the centre to go back. Only the knob changes values; on a light, swipe left or right for Warm / cool and Colour.
 - What shows: put the label **Home Ring** on the things you want. With no label anywhere, everything shows. A Home Assistant light group opens into its own lights from a button on its screen.
 - Each room slice shows its name and dots for lights on (yellow), music playing (green) and heating on (orange).
+- The centre of the home ring shows the time, the date, the outside temperature (set `outside` in the script) and the knob's battery, red below 10 %.
+- The `test_turn` action turns the ring as the knob would, for trying things out from Home Assistant.
 - The knob follows every thing in the list live. Home Assistant takes that list when it connects, so when the room list gains new things, the knob restarts once by itself.
 
 The screen uses ESPHome's built-in `JC3636W518V2` model, so it needs **ESPHome 2026.12 or newer**.

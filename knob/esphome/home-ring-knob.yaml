@@ -70,6 +70,12 @@ api:
     # ask for the rooms; Home Assistant answers with set_rooms
     - script.execute: ask_rooms
   actions:
+    # turns the ring as the knob would (for trying things out from Home Assistant)
+    - action: test_turn
+      variables:
+        steps: int
+      then:
+        - lambda: id(ring).turn(steps);
     - action: set_rooms
       variables:
         rooms: string
@@ -195,6 +201,25 @@ sensor:
     accuracy_decimals: 2
     filters:
       - multiply: 2.0
+    on_value:
+      - component.update: battery_level
+  # a single-cell LiPo's charge from its voltage (resting, roughly; on USB it reads full)
+  - platform: template
+    id: battery_level
+    name: Battery
+    unit_of_measurement: "%"
+    device_class: battery
+    accuracy_decimals: 0
+    update_interval: never
+    lambda: |-
+      static const float v[] = {3.30, 3.50, 3.60, 3.70, 3.80, 3.90, 4.00, 4.10, 4.20};
+      static const float p[] = {0, 5, 15, 30, 50, 65, 80, 90, 100};
+      float x = id(battery_voltage).state;
+      if (std::isnan(x)) return NAN;
+      if (x <= v[0]) return 0;
+      for (int i = 1; i < 9; i++)
+        if (x <= v[i]) return p[i - 1] + (p[i] - p[i - 1]) * (x - v[i - 1]) / (v[i] - v[i - 1]);
+      return 100;
 
 binary_sensor:
   - platform: homeassistant
@@ -277,12 +302,17 @@ button:
 
 # ---------- the ring ----------
 
+time:
+  - platform: homeassistant
+    id: ha_time
+
 font:
   - { id: f_small, file: "gfonts://Inter@500", size: 12, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_text,  file: "gfonts://Inter@500", size: 14, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_name,  file: "gfonts://Inter@700", size: 17, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_title, file: "gfonts://Inter@700", size: 20, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_value, file: "gfonts://Inter@700", size: 46, bpp: 4, glyphs: ["0123456789.-"] }
+  - { id: f_clock, file: "gfonts://Inter@600", size: 40, bpp: 4, glyphs: ["0123456789:-"] }
   # Material Design Icons: lightbulb, blinds, speaker, thermometer, lightbulb-group, power, chevron-up, stop,
   # chevron-down, skip-previous, play, pause, skip-next, menu-down (the pointer), lightbulb-multiple (a group's lights)
   - id: f_icons
@@ -308,6 +338,9 @@ home_ring:
   font_title: f_title
   font_value: f_value
   font_icons: f_icons
+  font_clock: f_clock
+  time_id: ha_time
+  battery: battery_level
   step_number: step_pct
   send_delay_number: send_delay
   on_feedback:

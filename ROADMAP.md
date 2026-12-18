@@ -64,6 +64,13 @@ Ideas for Home Ring, roughly in the order they build on each other. Nothing here
 - Each picks kinds, rooms, groups or Home Assistant labels, and can be reordered or hidden.
 - Needs the built-in systems table turned into data.
 
+### Knob: a smoother ring
+
+The ring on the knob (`knob/esphome`) draws at about 10 frames a second while it turns, which is good enough for now. Almost all of each frame is LVGL drawing the ring's 20–30 arcs, about 2 ms each whatever their size; sending the picture to the screen takes only 12 ms.
+
+- **Draw the ring ourselves:** work out each pixel's angle and distance from the centre once at start-up; each frame, colour every pixel from a small table of which slice owns which angle, with smoothed edges. LVGL then only draws the text, the centre and the buttons on top. Estimated 35–45 ms a frame, two to two and a half times smoother.
+- Already tried: drawing in small strips in internal RAM is slower (each arc is set up again for every strip); room names written level instead of rotated saved about a third.
+
 ### Smaller things
 
 - Full name of a cut-off slice on hover or touch, shown in the centre.

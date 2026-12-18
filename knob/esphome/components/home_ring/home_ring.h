@@ -8,6 +8,8 @@
 #include <lvgl.h>
 #include "esphome/components/api/custom_api_device.h"
 #include "esphome/components/number/number.h"
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/time/real_time_clock.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -68,6 +70,9 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   void set_font_title(const lv_font_t *f) { this->f_title_ = f; }
   void set_font_value(const lv_font_t *f) { this->f_value_ = f; }
   void set_font_icons(const lv_font_t *f) { this->f_icons_ = f; }
+  void set_font_clock(const lv_font_t *f) { this->f_clock_ = f; }
+  void set_clock(time::RealTimeClock *c) { this->clock_ = c; }
+  void set_battery(sensor::Sensor *s) { this->battery_ = s; }
   void set_step_number(number::Number *n) { this->step_number_ = n; }
   void set_send_delay_number(number::Number *n) { this->send_delay_number_ = n; }
   template<typename F> void add_on_feedback_callback(F &&cb) { this->feedback_.add(std::forward<F>(cb)); }
@@ -128,13 +133,23 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   void render_browse_();
   void render_adjust_();
   void span_(int i, int n, float sel_w, float &a0, float &a1) const;
+  float anim_offset_() const;  // degrees the ring is still drawn turned back, while a turn glides
+  void glide_();
   static void on_browse_click_(lv_event_t *e);
   static void on_back_click_(lv_event_t *e);
   static void on_gesture_(lv_event_t *e);
   static void on_button_click_(lv_event_t *e);
+  static void on_refr_(lv_event_t *e);
+  uint32_t refr_start_{0}, refr_sum_{0}, refr_max_{0}, refr_n_{0}, refr_log_{0}, flush_start_{0}, flush_sum_{0};
 
   const lv_font_t *f_small_{nullptr}, *f_text_{nullptr}, *f_name_{nullptr}, *f_title_{nullptr}, *f_value_{nullptr},
-      *f_icons_{nullptr};
+      *f_icons_{nullptr}, *f_clock_{nullptr};
+  time::RealTimeClock *clock_{nullptr};
+  sensor::Sensor *battery_{nullptr};  // percent
+  std::string outside_entity_;
+  const char *outside_cstr_{nullptr};
+  float outside_{NAN};
+  int last_minute_{-1};
   number::Number *step_number_{nullptr};
   number::Number *send_delay_number_{nullptr};
   CallbackManager<void(int)> feedback_;
@@ -167,6 +182,9 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   uint32_t last_turn_{0};
   float turn_speed_{0};
   uint32_t last_swipe_{0};
+  static constexpr float GLIDE_TAU_MS = 85;  // the glide's time constant: one step settles in ~0.3 s
+  float anim_off_{0};       // degrees the ring is still drawn turned back
+  uint32_t anim_last_{0};
 
   bool built_{false};
   bool dirty_{true};
@@ -181,9 +199,9 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   lv_obj_t *slice_[MAX_SLICES]{}, *band_[MAX_SLICES]{}, *icon_[MAX_SLICES]{}, *name_[MAX_SLICES]{};
   lv_obj_t *dot_[MAX_SLICES][3]{};  // a room's lights on, speaker playing, heating on
   static const int NAME_W = 70;
-  lv_obj_t *pointer_{nullptr}, *sel_name_{nullptr}, *sel_sub_{nullptr};
+  lv_obj_t *pointer_{nullptr}, *sel_name_{nullptr}, *sel_sub_{nullptr}, *sel_slice_{nullptr};
   lv_obj_t *hub_{nullptr}, *hub_name_{nullptr}, *hub_temp_{nullptr}, *hub_sub_{nullptr}, *hub_dot_{nullptr},
-      *hub_foot_{nullptr};
+      *hub_foot_{nullptr}, *hub_batt_{nullptr};
   lv_obj_t *seg_[SEGMENTS]{};
   lv_obj_t *track_{nullptr}, *now_bg_{nullptr}, *now_{nullptr}, *page_label_{nullptr};
   lv_obj_t *dots_{nullptr}, *dot_page_[3]{};

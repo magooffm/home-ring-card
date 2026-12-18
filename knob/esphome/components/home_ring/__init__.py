@@ -7,8 +7,7 @@ Turn to choose, tap to open, tap the centre to go back.
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import number
-from esphome.components.lvgl import defines as lv_defines
+from esphome.components import number, sensor, time
 from esphome.components.lvgl.lv_validation import lv_font
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
@@ -21,6 +20,9 @@ CONF_FONT_NAME = "font_name"
 CONF_FONT_TITLE = "font_title"
 CONF_FONT_VALUE = "font_value"
 CONF_FONT_ICONS = "font_icons"
+CONF_FONT_CLOCK = "font_clock"
+CONF_TIME_ID = "time_id"
+CONF_BATTERY = "battery"
 CONF_STEP_NUMBER = "step_number"
 CONF_SEND_DELAY_NUMBER = "send_delay_number"
 CONF_ON_FEEDBACK = "on_feedback"
@@ -28,20 +30,19 @@ CONF_ON_FEEDBACK = "on_feedback"
 home_ring_ns = cg.esphome_ns.namespace("home_ring")
 HomeRing = home_ring_ns.class_("HomeRing", cg.Component)
 
-FONTS = (CONF_FONT_SMALL, CONF_FONT_TEXT, CONF_FONT_NAME, CONF_FONT_TITLE, CONF_FONT_VALUE, CONF_FONT_ICONS)
+FONTS = (CONF_FONT_SMALL, CONF_FONT_TEXT, CONF_FONT_NAME, CONF_FONT_TITLE, CONF_FONT_VALUE, CONF_FONT_ICONS,
+         CONF_FONT_CLOCK)
 
 
-def _lvgl_features(config):
-    # the room names are drawn rotated along their slices; LVGL draws rotated objects only with this on
-    lv_defines.add_define("LV_COLOR_SCREEN_TRANSP", "1")
-    return config
 
-
-CONFIG_SCHEMA = cv.All(cv.Schema(
+CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(HomeRing),
         # fonts from font: (marked as used by LVGL, so they get built for it)
         **{cv.Required(f): lv_font for f in FONTS},
+        # the home screen: the time, and the knob's battery in percent
+        cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
+        cv.Optional(CONF_BATTERY): cv.use_id(sensor.Sensor),
         # percent per knob step (lights, blinds, volume)
         cv.Required(CONF_STEP_NUMBER): cv.use_id(number.Number),
         # how long the knob must rest before a value is sent, in ms
@@ -49,7 +50,7 @@ CONFIG_SCHEMA = cv.All(cv.Schema(
         # kind: 0 a step, 1 an end stop (or a step that changed nothing), 2 a tap
         cv.Optional(CONF_ON_FEEDBACK): automation.validate_automation({}),
     }
-).extend(cv.COMPONENT_SCHEMA), _lvgl_features)
+).extend(cv.COMPONENT_SCHEMA)
 
 _CALLBACK_AUTOMATIONS = (
     automation.CallbackAutomation(CONF_ON_FEEDBACK, "add_on_feedback_callback", [(cg.int32, "kind")]),
@@ -64,6 +65,10 @@ async def to_code(config):
         cg.add(getattr(var, "set_" + f)(font.get_lv_font()))
     cg.add(var.set_step_number(await cg.get_variable(config[CONF_STEP_NUMBER])))
     cg.add(var.set_send_delay_number(await cg.get_variable(config[CONF_SEND_DELAY_NUMBER])))
+    if CONF_TIME_ID in config:
+        cg.add(var.set_clock(await cg.get_variable(config[CONF_TIME_ID])))
+    if CONF_BATTERY in config:
+        cg.add(var.set_battery(await cg.get_variable(config[CONF_BATTERY])))
     cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
     cg.add_define("USE_API_HOMEASSISTANT_STATES")
     await automation.build_callback_automations(var, config, _CALLBACK_AUTOMATIONS)
