@@ -10,14 +10,23 @@
 # To preview what gets sent: paste the template under "rooms: >-" (without that line) into
 # Developer tools > Template.
 #
+# Choosing what shows: give the things you want on the ring the label "Home Ring" (Settings > Labels, or in an
+# entity's settings). Once any entity has that label, only labelled ones are sent. Without the label anywhere,
+# everything is sent except hidden entities. A thing needs a room (area) to show up.
+#
+# Light groups: a Home Assistant light group (the Group helper) also sends its member lights, which the knob
+# opens from the group's screen. The members need no label. Zigbee2MQTT groups show as single lights.
+#
 # What is sent: every floor (in Home Assistant's order), then rooms without a floor as "Other rooms". In each
-# room its lights, blinds (covers), speakers (media players) and heating (climate), leaving out hidden ones
-# and rooms with none of these. A thing's name loses its room's name in front ("Kitchen Ceiling" > "Ceiling").
+# room its lights, blinds (covers), speakers (media players) and heating (climate), leaving out rooms with
+# none of these. A thing's name loses its room's name in front ("Kitchen Ceiling" > "Ceiling").
 #
 # Format, kept short for the knob: "v1|" then JSON. The prefix stops Home Assistant from turning the text
 # back into a dictionary on the way, and tells the knob which format this is.
 #   {"f":[{"n":"Ground floor","r":[{"n":"Kitchen","i":[{"e":"light.kitchen_ceiling","n":"Ceiling","k":"l"}]}]}]}
-#   k: l light, b blind, s speaker, h heating
+#   k: l light, b blind, s speaker, h heating; a light group also has "m": [{"e": ..., "n": ...}] (its members)
+#   what a thing can do: "d": 0 a light that only switches, "t": [min, max] warm/cool in kelvin, "c": 1 colour,
+#   "r": [min, max] a thermostat's range
 
 alias: Home Ring knob rooms
 description: Sends the floors, rooms and their lights, blinds, speakers and heating to a Home Ring knob.
@@ -36,6 +45,26 @@ sequence:
       rooms: >-
         {%- set kinds = {'light': 'l', 'cover': 'b', 'media_player': 's', 'climate': 'h'} -%}
         {%- set order = ['light', 'cover', 'media_player', 'climate'] -%}
+        {#- what a thing can do, which does not change: sent once here, so the knob need not follow it -#}
+        {%- macro caps(e) -%}
+          {%- set c = namespace(d={}) -%}
+          {%- if e.startswith('light.') -%}
+            {%- set modes = state_attr(e, 'supported_color_modes') or [] -%}
+            {%- if modes | list == ['onoff'] -%}{%- set c.d = dict(c.d, d=0) -%}{%- endif -%}
+            {%- if 'color_temp' in modes -%}
+              {%- set c.d = dict(c.d, t=[state_attr(e, 'min_color_temp_kelvin') or 2000,
+                                         state_attr(e, 'max_color_temp_kelvin') or 6500]) -%}
+            {%- endif -%}
+            {%- if modes | select('in', ['hs', 'xy', 'rgb', 'rgbw', 'rgbww']) | list -%}
+              {%- set c.d = dict(c.d, c=1) -%}
+            {%- endif -%}
+          {%- elif e.startswith('climate.') -%}
+            {%- set c.d = dict(c.d, r=[state_attr(e, 'min_temp') or 5, state_attr(e, 'max_temp') or 30]) -%}
+          {%- endif -%}
+          {{- c.d | to_json -}}
+        {%- endmacro -%}
+        {%- set lid = label_id('Home Ring') or label_id('home_ring') -%}
+        {%- set picked = label_entities(lid) if lid else [] -%}
         {%- set ns = namespace(floors=[], used=[]) -%}
         {%- for f in floors() + [none] -%}
           {%- if f -%}
@@ -53,11 +82,25 @@ sequence:
             {%- for d in order -%}
               {%- for e in area_entities(a) | select('match', d ~ '\\.') | sort -%}
                 {%- set nm = state_attr(e, 'friendly_name') -%}
-                {%- if nm is not none and not is_hidden_entity(e) -%}
+                {%- if nm is not none and ((e in picked) if picked else not is_hidden_entity(e)) -%}
                   {%- if (nm | lower).startswith((an | lower) ~ ' ') and nm | length > an | length + 1 -%}
                     {%- set nm = nm[an | length:] | trim -%}
                   {%- endif -%}
-                  {%- set it.items = it.items + [{'e': e, 'n': nm, 'k': kinds[d]}] -%}
+                  {%- set item = dict({'e': e, 'n': nm, 'k': kinds[d]}, **(caps(e) | from_json)) -%}
+                  {%- set mem = state_attr(e, 'entity_id') if d == 'light' else none -%}
+                  {%- if mem is iterable and mem is not string and mem | length > 0 -%}
+                    {%- set ms = namespace(list=[]) -%}
+                    {%- for m in mem | select('match', 'light\\.') -%}
+                      {%- set mn = state_attr(m, 'friendly_name') or m -%}
+                      {%- set ma = area_name(m) or an -%}
+                      {%- if (mn | lower).startswith((ma | lower) ~ ' ') and mn | length > ma | length + 1 -%}
+                        {%- set mn = mn[ma | length:] | trim -%}
+                      {%- endif -%}
+                      {%- set ms.list = ms.list + [dict({'e': m, 'n': mn}, **(caps(m) | from_json))] -%}
+                    {%- endfor -%}
+                    {%- set item = dict(item, m=ms.list) -%}
+                  {%- endif -%}
+                  {%- set it.items = it.items + [item] -%}
                 {%- endif -%}
               {%- endfor -%}
             {%- endfor -%}

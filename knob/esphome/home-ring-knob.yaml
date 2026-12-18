@@ -1,0 +1,384 @@
+# Home Ring knob
+#
+# Waveshare ESP32-S3-Knob-Touch-LCD-1.8 as a Home Ring: turn to choose, tap to open, tap the centre to go back.
+# The rooms come from Home Assistant (knob/home-assistant/home_ring_knob_rooms.yaml). See README.md.
+
+substitutions:
+  name: home-ring-knob
+  # the same name as Home Assistant writes it in action names: dashes become underscores
+  ha_name: home_ring_knob
+  friendly_name: Home Ring Knob
+  # an input_boolean in Home Assistant: while it is on, the knob never goes to sleep (for updates)
+  stay_awake: input_boolean.home_ring_knob_stay_awake
+  dim_after: 20s       # no touch or turn for this long: the screen dims
+  sleep_after: 40s     # then this much longer: deep sleep
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - rooms_store.h
+  on_boot:
+    - priority: 800
+      then:
+        # the backlight pin was held low through deep sleep; let the PWM drive it again
+        - lambda: |-
+            gpio_hold_dis(GPIO_NUM_47);
+            gpio_deep_sleep_hold_dis();
+    - priority: -100
+      then:
+        # the rooms from last time, so the ring is there before Home Assistant is
+        - lambda: |-
+            std::string text;
+            if (rooms_store::load(text) && id(ring).set_rooms(text)) id(rooms_text) = text;
+        - light.turn_on:
+            id: back_light
+            brightness: 80%
+        - script.execute: idle_timer
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [knob_encoder, home_ring]
+  - source: github://RAR/esphome-drv2605@71d63d0c6a5fd337b952337058650f80ffdab6e1
+    components: [drv2605]
+
+logger:
+  level: DEBUG
+
+json:
+
+api:
+  encryption:
+    key: !secret knob_api_key
+  on_client_connected:
+    # ask for the rooms; Home Assistant answers with set_rooms
+    - script.execute: ask_rooms
+  actions:
+    - action: set_rooms
+      variables:
+        rooms: string
+      then:
+        - lambda: |-
+            if (!id(ring).set_rooms(rooms)) return;
+            id(rooms_fresh) = true;
+            // flash is written only when the list changed
+            if (rooms != id(rooms_text)) {
+              ESP_LOGI("rooms", "%s", rooms_store::save(rooms) ? "Saved to flash" : "Could not save to flash");
+              id(rooms_text) = rooms;
+            }
+
+ota:
+  - platform: esphome
+    encryption:
+      key: !secret knob_api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # remembers the access point, so a wake skips the scan
+  fast_connect: true
+  # a fixed address skips asking the router (DHCP), which can take seconds on every wake
+  manual_ip:
+    static_ip: !secret knob_ip
+    gateway: !secret knob_gateway
+    subnet: 255.255.255.0
+    dns1: !secret knob_dns
+
+globals:
+  - id: rooms_text        # the room list as saved in flash
+    type: std::string
+  - id: rooms_fresh       # Home Assistant has sent the rooms since this connection
+    type: bool
+    initial_value: 'false'
+  - id: rooms_tries
+    type: int
+    initial_value: '0'
+
+# ---------- hardware ----------
+
+spi:
+  id: display_qspi
+  type: quad
+  clk_pin: 13
+  data_pins: [15, 16, 17, 18]
+
+i2c:
+  id: bus
+  sda: 11
+  scl: 12
+  scan: false
+
+display:
+  - platform: mipi_spi
+    id: main_display
+    model: JC3636W518V2
+    cs_pin: 14
+    reset_pin: 21
+    data_rate: 80MHz
+    color_order: rgb
+    invert_colors: true
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: cst816
+    id: touch
+    i2c_id: bus
+    display: main_display
+    interrupt_pin:
+      number: GPIO9
+      allow_other_uses: true   # also wakes the knob from deep sleep
+    reset_pin: GPIO10
+    on_touch:
+      - script.execute: idle_timer
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO47
+
+light:
+  - platform: monochromatic
+    id: back_light
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+    entity_category: config
+
+drv2605:
+  id: haptic
+  i2c_id: bus
+  motor_type: LRA
+  library: 6
+
+knob_encoder:
+  id: knob
+  # measured: a real click holds its pin low 9-220 ms; on every click the other pin flickers for 0-10 us,
+  # and the clicked pin chatters for up to 0.23 ms. A click counts after 3 ms low in a row.
+  min_pulse: 3ms
+  reversal_lockout: 40ms    # a step the other way this soon is bounce too
+  log_pulses: false         # true logs every pulse with its length, for tuning the two above
+  pin_a:
+    number: GPIO8
+    allow_other_uses: true
+  pin_b:
+    number: GPIO7
+    allow_other_uses: true
+  on_turn:
+    - script.execute: idle_timer
+    - lambda: id(ring).turn(steps);
+
+sensor:
+  - platform: adc
+    id: battery_voltage
+    name: Battery voltage
+    pin: GPIO1
+    attenuation: 12db
+    update_interval: 60s
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2.0
+
+binary_sensor:
+  - platform: homeassistant
+    id: stay_awake_on
+    entity_id: ${stay_awake}
+    internal: true
+
+number:
+  - platform: template
+    id: send_delay
+    name: Send after the knob rests
+    unit_of_measurement: ms
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 200
+    max_value: 2000
+    step: 50
+    initial_value: 500      # pauses while adjusting are mostly under 0.4 s; much over 0.8 s feels slow
+  - platform: template
+    id: step_pct
+    name: Percent per knob step
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 10
+    step: 1
+    initial_value: 2
+  # try different feels from Home Assistant; the effect numbers are the DRV2605 library's (1-123)
+  - platform: template
+    id: fx_tick
+    name: Vibration for a knob step
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 24      # Sharp Tick 1
+  - platform: template
+    id: fx_end
+    name: Vibration at 0 and 100 %
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 1       # Strong Click
+  - platform: template
+    id: fx_tap
+    name: Vibration for a tap
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 4       # Sharp Click
+
+deep_sleep:
+  id: deep
+  # wake on a knob step (A or B pulses low) or a touch (the touch chip pulls its interrupt low)
+  esp32_ext1_wakeup:
+    pins:
+      - { number: GPIO7, allow_other_uses: true }
+      - { number: GPIO8, allow_other_uses: true }
+      - { number: GPIO9, allow_other_uses: true }
+    mode: ANY_LOW
+
+button:
+  - platform: template
+    name: Sleep now
+    on_press:
+      - script.execute: go_to_sleep
+  - platform: restart
+    name: Restart
+    entity_category: diagnostic
+
+# ---------- the ring ----------
+
+font:
+  - { id: f_small, file: "gfonts://Inter@500", size: 12, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
+  - { id: f_text,  file: "gfonts://Inter@500", size: 14, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
+  - { id: f_name,  file: "gfonts://Inter@700", size: 17, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
+  - { id: f_title, file: "gfonts://Inter@700", size: 20, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
+  - { id: f_value, file: "gfonts://Inter@700", size: 46, bpp: 4, glyphs: ["0123456789.-"] }
+  # Material Design Icons: lightbulb, blinds, speaker, thermometer, lightbulb-group, power, chevron-up, stop,
+  # chevron-down, skip-previous, play, pause, skip-next, menu-down (the pointer), lightbulb-multiple (a group's lights)
+  - id: f_icons
+    file:
+      type: web
+      url: https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf
+    size: 22
+    bpp: 4
+    glyphs: ["\U000F0335", "\U000F00AC", "\U000F04C3", "\U000F050F", "\U000F1253", "\U000F0425", "\U000F0143",
+             "\U000F04DB", "\U000F0140", "\U000F04AE", "\U000F040A", "\U000F03E4", "\U000F04AD", "\U000F035D",
+             "\U000F1255"]
+
+lvgl:
+  displays: [main_display]
+  touchscreens: [touch]
+  bg_color: 0x0A0F16
+
+home_ring:
+  id: ring
+  font_small: f_small
+  font_text: f_text
+  font_name: f_name
+  font_title: f_title
+  font_value: f_value
+  font_icons: f_icons
+  step_number: step_pct
+  send_delay_number: send_delay
+  on_feedback:
+    - drv2605.play_effect:
+        id: haptic
+        effect: !lambda |-
+          return (int) (kind == 0 ? id(fx_tick).state : kind == 1 ? id(fx_end).state : id(fx_tap).state);
+
+# ---------- behaviour ----------
+
+script:
+  - id: ask_rooms
+    mode: restart
+    then:
+      - lambda: |-
+          id(rooms_fresh) = false;
+          id(rooms_tries) = 0;
+      - while:
+          condition:
+            lambda: return !id(rooms_fresh) && id(rooms_tries) < 5;
+          then:
+            - delay: 1s
+            - lambda: id(rooms_tries)++;
+            # started by its entity id, which follows a rename in Home Assistant (the action name script.x does not)
+            - homeassistant.action:
+                action: script.turn_on
+                data:
+                  entity_id: script.home_ring_knob_rooms
+                data_template:
+                  variables: "{{ {'reply_to': 'esphome.${ha_name}_set_rooms'} }}"
+            - delay: 2s
+      - if:
+          condition:
+            lambda: return !id(rooms_fresh);
+          then:
+            - logger.log:
+                level: WARN
+                tag: rooms
+                format: "No rooms from Home Assistant: is script.home_ring_knob_rooms there?"
+
+  # any touch or turn: full brightness, then dim, then sleep (unless the stay-awake switch is on)
+  - id: idle_timer
+    mode: restart
+    then:
+      - light.turn_on:
+          id: back_light
+          brightness: 80%
+      - delay: ${dim_after}
+      - light.turn_on:
+          id: back_light
+          brightness: 15%
+      - delay: ${sleep_after}
+      - if:
+          condition:
+            binary_sensor.is_on: stay_awake_on
+          then:
+            - logger.log: "Stay awake is on: not sleeping"
+          else:
+            - script.execute: go_to_sleep
+
+  - id: go_to_sleep
+    then:
+      - light.turn_off: back_light
+      - delay: 50ms
+      # vibration driver to standby; keep the backlight pin low while asleep, or the screen can light up and
+      # drain the battery
+      - lambda: |-
+          id(haptic).standby();
+          gpio_set_direction(GPIO_NUM_47, GPIO_MODE_OUTPUT);
+          gpio_set_level(GPIO_NUM_47, 0);
+          gpio_hold_en(GPIO_NUM_47);
+          gpio_deep_sleep_hold_en();
+      - deep_sleep.enter: deep
+
