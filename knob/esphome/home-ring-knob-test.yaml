@@ -7,6 +7,8 @@
 
 substitutions:
   name: home-ring-knob
+  # the same name as Home Assistant writes it in action names: dashes become underscores
+  ha_name: home_ring_knob
   friendly_name: Home Ring Knob
   # a dimmable light to try the knob on, e.g. light.kitchen (kept in secrets.yaml as knob_test_light)
   test_light: !secret knob_test_light
@@ -18,6 +20,8 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  includes:
+    - rooms_store.h
   on_boot:
     - priority: 800
       then:
@@ -38,6 +42,10 @@ esphome:
             id: back_light
             brightness: 80%
         - lambda: id(t_screen) = millis();
+        # the rooms from last time, until Home Assistant sends them again
+        - lambda: |-
+            std::string text;
+            if (rooms_store::load(text)) id(take_rooms)->execute(text, false);
         - script.execute: show_times
         - script.execute: idle_timer
 
@@ -68,6 +76,9 @@ external_components:
 logger:
   level: DEBUG
 
+# reads the room list Home Assistant sends
+json:
+
 api:
   encryption:
     key: !secret knob_api_key
@@ -75,6 +86,17 @@ api:
     - lambda: if (id(t_api) == 0) id(t_api) = millis();
     - script.execute: show_times
     - component.update: wake_to_ha
+    # ask for the rooms; Home Assistant answers with set_rooms (knob/home-assistant/home_ring_knob_rooms.yaml)
+    - script.execute: ask_rooms
+  actions:
+    - action: set_rooms
+      variables:
+        rooms: string
+      then:
+        - script.execute:
+            id: take_rooms
+            text: !lambda return rooms;
+            save: true
 
 ota:
   - platform: esphome
@@ -123,6 +145,17 @@ globals:
     initial_value: '0'
   - id: turn_speed        # knob steps per second, smoothed
     type: float
+    initial_value: '0'
+  - id: rooms_text        # the room list as last taken ("v1|" + JSON), to save flash writes when unchanged
+    type: std::string
+  - id: rooms_summary     # e.g. "3 floors, 9 rooms, 31 things"
+    type: std::string
+    initial_value: '"No rooms yet"'
+  - id: rooms_fresh       # Home Assistant has sent the rooms since this connection
+    type: bool
+    initial_value: 'false'
+  - id: rooms_tries
+    type: int
     initial_value: '0'
 
 # ---------- hardware ----------
@@ -332,6 +365,80 @@ button:
 # ---------- behaviour ----------
 
 script:
+  # Asks Home Assistant for the rooms. Right after connecting, Home Assistant does not take actions from the
+  # knob yet (the request is dropped), so wait a moment and ask again until the rooms arrive.
+  - id: ask_rooms
+    mode: restart
+    then:
+      - lambda: |-
+          id(rooms_fresh) = false;
+          id(rooms_tries) = 0;
+      - while:
+          condition:
+            lambda: return !id(rooms_fresh) && id(rooms_tries) < 5;
+          then:
+            - delay: 1s
+            - lambda: id(rooms_tries)++;
+            # started by its entity id, which follows a rename in Home Assistant (the action name script.x does not)
+            - homeassistant.action:
+                action: script.turn_on
+                data:
+                  entity_id: script.home_ring_knob_rooms
+                data_template:
+                  variables: "{{ {'reply_to': 'esphome.${ha_name}_set_rooms'} }}"
+            - delay: 2s
+      - if:
+          condition:
+            lambda: return !id(rooms_fresh);
+          then:
+            - logger.log:
+                level: WARN
+                tag: rooms
+                format: "No rooms from Home Assistant: is script.home_ring_knob_rooms there?"
+
+  # the room list from Home Assistant (or from flash at boot): check it, log it, keep it, show a summary
+  - id: take_rooms
+    parameters:
+      text: string
+      save: bool
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          if (text.rfind("v1|", 0) != 0) {
+            ESP_LOGW("rooms", "Unknown room list format (%u bytes), update the Home Assistant script", text.size());
+            return;
+          }
+          JsonDocument doc = json::parse_json(text.substr(3));
+          JsonArray floors = doc["f"].as<JsonArray>();
+          if (floors.isNull()) {
+            ESP_LOGW("rooms", "Room list is not valid JSON (%u bytes)", text.size());
+            return;
+          }
+          int nf = 0, nr = 0, ni = 0;
+          for (JsonObject f : floors) {
+            nf++;
+            ESP_LOGI("rooms", "%s", f["n"] | "?");
+            for (JsonObject r : f["r"].as<JsonArray>()) {
+              nr++;
+              std::string kinds;
+              for (JsonObject i : r["i"].as<JsonArray>()) { ni++; kinds += (const char *) (i["k"] | "?"); }
+              ESP_LOGI("rooms", "  %s: %s", r["n"] | "?", kinds.c_str());
+            }
+          }
+          char buf[64];
+          snprintf(buf, sizeof(buf), "%d floors, %d rooms, %d things", nf, nr, ni);
+          id(rooms_summary) = buf;
+          ESP_LOGI("rooms", "%s (%u bytes, %s)", buf, text.size(), save ? "from Home Assistant" : "from flash");
+          // id(rooms_text) holds what flash has (loaded at boot), so flash is written only when the list changed
+          if (save && text != id(rooms_text))
+            ESP_LOGI("rooms", "%s", rooms_store::save(text) ? "Saved to flash" : "Could not save to flash");
+          id(rooms_text) = text;
+          if (save) id(rooms_fresh) = true;
+      - lvgl.label.update:
+          id: rooms_label
+          text: !lambda return id(rooms_summary).c_str();
+
   # one knob step: 1 % (5 % when turning fast), a tick, an end-stop bump at 0 and 100 %
   # steps since the last call (+ clockwise). Slow turning moves the set step; the faster you turn, the more
   # each step moves, up to 4 times as much.
@@ -514,6 +621,13 @@ lvgl:
               arc_color: 0xFFB638
             knob:
               bg_opa: TRANSP
+        - label:
+            id: rooms_label
+            align: CENTER
+            y: -74
+            text_font: montserrat_14
+            text_color: 0x8A97A6
+            text: "No rooms yet"
         - label:
             id: level_label
             align: CENTER

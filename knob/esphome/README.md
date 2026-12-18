@@ -17,6 +17,7 @@ The screen uses ESPHome's built-in `JC3636W518V2` model, so it needs **ESPHome 2
 3. **For the fixed IP**, use an address your router won't hand out to anything else.
 4. **First flash over USB-C.** Hold BOOT while plugging in. If the computer doesn't see the board, turn the USB-C plug over: the plug's orientation decides which of the two chips it reaches.
 5. **Adopt the knob in Home Assistant.** On the ESPHome device in Home Assistant, open **Configure** and turn on **Allow the device to perform Home Assistant actions**. Without it the knob can't switch the light.
+6. **Add the room list script.** In Home Assistant, go to Settings → Scripts → Add script → ⋮ → Edit in YAML, paste [home_ring_knob_rooms.yaml](../home-assistant/home_ring_knob_rooms.yaml) and save. Check that its entity id is `script.home_ring_knob_rooms`. The knob runs it each time it connects. The script sends back the floors and rooms with their lights, blinds, speakers and heating. The knob saves the list in flash, so after waking it has the rooms within about a second. The test screen shows a count above the level, such as "4 floors, 13 rooms, 108 things".
 
 ## What to check
 
