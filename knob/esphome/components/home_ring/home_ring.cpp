@@ -8,6 +8,7 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include <esp_heap_caps.h>
+#include <nvs.h>
 
 namespace esphome {
 namespace home_ring {
@@ -24,10 +25,11 @@ static const uint32_t FLOOR_HUES[] = {0x5B8DEF, 0xA77CF2, 0x2FB8A6, 0xE0A040, 0x
 // Material Design Icons: one per kind, then the buttons
 static const char *const ICON[] = {"\U000F0335", "\U000F00AC", "\U000F04C3", "\U000F050F", "\U000F1253"};
 static const char *const ACTION_ICON[] = {"\U000F0425", "\U000F1255", "\U000F0143", "\U000F04DB",
-                                          "\U000F0140", "\U000F04AE", "\U000F040A", "\U000F04AD"};
+                                          "\U000F0140", "\U000F04AE", "\U000F040A", "\U000F04AD",
+                                          "\U000F099B", "\U000F0193"};
 static const char *const I_PAUSE = "\U000F03E4", *const I_POINTER = "\U000F035D";
 static const char *const PAGE_NAME[] = {"BRIGHTNESS", "WARM / COOL", "COLOUR", "POSITION", "VOLUME",
-                                        "TARGET TEMPERATURE"};
+                                        "TARGET TEMPERATURE", "SCENES"};
 
 static uint32_t mixc(uint32_t a, uint32_t b, float p) {  // a * p + b * (1 - p)
   uint32_t out = 0;
@@ -288,7 +290,7 @@ bool HomeRing::set_rooms(const std::string &text) {
   return true;
 }
 
-enum Field : uint8_t { F_STATE, F_BRI, F_CT, F_HS, F_POS, F_VOL, F_TITLE, F_CUR, F_TARGET, F_VALVE };
+enum Field : uint8_t { F_STATE, F_BRI, F_CT, F_HS, F_POS, F_VOL, F_TITLE, F_CUR, F_TARGET, F_VALVE, F_MODE };
 
 // what a subscription's callback needs, one pointer, so the callback is stored without a heap copy
 struct SubCtx {
@@ -307,6 +309,8 @@ bool HomeRing::subscribe_(int item) {
         subs.push_back({"color_temp_kelvin", F_CT});
       if (it.has_colour)
         subs.push_back({"hs_color", F_HS});
+      if (it.has_ct && it.has_colour)
+        subs.push_back({"color_mode", F_MODE});  // which of the two to keep in a scene
       break;
     case BLIND:
       subs.push_back({"current_position", F_POS});
@@ -411,6 +415,12 @@ void HomeRing::on_state_(int index, uint8_t field, StringRef value) {
       break;
     case F_VALVE:
       it.valve = is_num ? (int) lroundf(num) : -1;
+      break;
+    case F_MODE:
+      if (s == "None" || s == "unknown")
+        break;
+      it.hs_mode = s == "hs" || s == "xy" || s.rfind("rgb", 0) == 0;
+      it.mode_known = true;
       break;
   }
   this->dirty_ = true;
@@ -558,7 +568,10 @@ std::vector<Page> HomeRing::pages_() const {
   const Item &it = this->items_[i];
   switch (it.kind) {
     case LIGHT: {
-      std::vector<Page> p = {P_BRI};
+      std::vector<Page> p;
+      if (it.dimmable || it.has_ct || it.has_colour || !it.members.empty())
+        p.push_back(P_SCENE);  // left of brightness: one swipe right
+      p.push_back(P_BRI);
       if (it.has_ct)
         p.push_back(P_CT);
       if (it.has_colour)
@@ -574,6 +587,13 @@ std::vector<Page> HomeRing::pages_() const {
     default:
       return {P_BRI};
   }
+}
+int HomeRing::first_page_() const {
+  auto p = this->pages_();
+  for (size_t k = 0; k < p.size(); k++)
+    if (p[k] == P_BRI)
+      return k;
+  return 0;
 }
 Page HomeRing::page_kind_() const {
   auto p = this->pages_();
@@ -607,6 +627,8 @@ float HomeRing::current_value_() const {
       return it.vol;
     case P_TEMP:
       return std::isnan(it.target) ? 20.0f : it.target;
+    case P_SCENE:
+      return this->scene_sel_;
   }
   return 0;
 }
@@ -671,10 +693,12 @@ void HomeRing::set_value_(float v) {
         break;
       case P_CT:
         it.ct = (int) v;
+        it.hs_mode = false;
         it.on = true;
         break;
       case P_HUE:
         it.hue = (int) v;
+        it.hs_mode = true;
         it.on = true;
         break;
       case P_POS:
@@ -685,6 +709,8 @@ void HomeRing::set_value_(float v) {
         break;
       case P_TEMP:
         it.target = v;
+        break;
+      case P_SCENE:
         break;
     }
   }
@@ -771,6 +797,8 @@ void HomeRing::send_() {
       snprintf(b, sizeof(b), "%.1f", v);
       this->call_("climate.set_temperature", entity, "temperature", b);
       break;
+    case P_SCENE:
+      break;
   }
   // Home Assistant's reports lag behind; keep showing what was sent for a moment
   uint32_t until = millis() + 4000;
@@ -799,7 +827,7 @@ void HomeRing::button_(Action action) {
         this->items_[i].on = !this->items_[i].on;
       }
       this->hold_(4000);
-      this->page_ = 0;
+      this->page_ = this->first_page_();
       this->adj_ = this->current_value_();
       break;
     case A_MEMBERS:
@@ -809,7 +837,7 @@ void HomeRing::button_(Action action) {
       this->sel_ = 0;
       if (this->items_[i].members.size() == 1) {
         this->slot_ = 0;
-        this->page_ = 0;
+        this->page_ = this->first_page_();
         this->screen_ = ADJUST;
         this->adj_ = this->current_value_();
       } else {
@@ -823,6 +851,27 @@ void HomeRing::button_(Action action) {
       this->call_(act[action - A_UP], this->items_[i].entity);
       break;
     }
+    case A_RESTORE:
+      this->load_scenes_(i);
+      if (this->scenes_[this->scene_sel_].set)
+        this->restore_scene_(i, this->scene_sel_);
+      else
+        this->feedback_kind_(1);
+      break;
+    case A_SAVE:
+      this->load_scenes_(i);
+      if (this->scenes_[this->scene_sel_].set &&
+          !(this->confirm_slot_ == this->scene_sel_ && millis() < this->confirm_until_)) {
+        // replacing a saved scene takes a second tap
+        this->confirm_slot_ = this->scene_sel_;
+        this->confirm_until_ = millis() + 3000;
+        this->set_timeout("confirm", 3100, [this]() { this->dirty_ = true; });
+        break;
+      }
+      this->confirm_slot_ = -1;
+      this->save_scene_(i, this->scene_sel_);
+      this->feedback_kind_(1);
+      break;
     case A_PREV:
     case A_PLAY:
     case A_NEXT: {
@@ -883,6 +932,18 @@ void HomeRing::turn(int steps) {
   // the faster the knob turns, the more each step moves, up to 4 times as much
   int mult = v > 25 ? 4 : v > 14 ? 3 : v > 7 ? 2 : 1;
   Page page = this->page_kind_();
+  if (page == P_SCENE) {
+    int ns = std::max(0, std::min(SCENES - 1, this->scene_sel_ + steps));
+    if (ns == this->scene_sel_) {
+      this->feedback_kind_(1);
+      return;
+    }
+    this->scene_sel_ = ns;
+    this->confirm_slot_ = -1;
+    this->feedback_kind_(0);
+    this->dirty_ = true;
+    return;
+  }
   float pct = this->step_number_ ? std::max(1.0f, this->step_number_->state) : 2.0f;
   float step = page == P_TEMP ? 0.5f * (mult > 1 ? 2 : 1) : page == P_CT ? 50.0f * mult
                : page == P_HUE                                           ? 3.0f * mult
@@ -913,7 +974,7 @@ void HomeRing::open_slot_(int slot) {
     if (this->rooms_[slot].items.size() == 1) {
       // a room with one thing: straight to it
       this->slot_ = 0;
-      this->page_ = 0;
+      this->page_ = this->first_page_();
       this->screen_ = ADJUST;
       this->adj_ = this->current_value_();
     }
@@ -928,7 +989,7 @@ void HomeRing::open_slot_(int slot) {
       it.hold_until = millis() + 4000;
     } else {
       this->slot_ = slot;
-      this->page_ = 0;
+      this->page_ = this->first_page_();
       this->screen_ = ADJUST;
       this->adj_ = this->current_value_();
     }
@@ -953,7 +1014,7 @@ void HomeRing::back_() {
     this->group_ = -1;
     this->slot_ = this->group_slot_;
     this->sel_ = this->group_slot_;
-    this->page_ = 0;
+    this->page_ = this->first_page_();
     this->screen_ = ADJUST;
     this->adj_ = this->current_value_();
   } else if (this->screen_ == ROOM) {
@@ -1020,7 +1081,16 @@ void HomeRing::on_gesture_(lv_event_t *e) {
 
 // ---------- drawing ----------
 
-void HomeRing::setup() { this->build_(); }
+void HomeRing::setup() {
+  this->build_();
+  // Home Assistant's copy of the scenes: asked for before the first connection, so no restart is needed
+  if (!this->scene_backup_.empty() && api::global_api_server != nullptr) {
+    char *entity = (char *) ps_alloc(this->scene_backup_.size() + 1);
+    memcpy(entity, this->scene_backup_.c_str(), this->scene_backup_.size() + 1);
+    api::global_api_server->subscribe_home_assistant_state(entity, "data",
+                                                           [this](StringRef v) { this->on_scene_backup_(v); });
+  }
+}
 
 void HomeRing::on_refr_(lv_event_t *e) {
   auto *self = static_cast<HomeRing *>(lv_event_get_user_data(e));
@@ -1185,8 +1255,15 @@ void HomeRing::build_() {
   lv_obj_align(this->page_label_, LV_ALIGN_TOP_MID, 0, 46);
   this->dots_ = make_row(this->adjust_, 8);
   lv_obj_align(this->dots_, LV_ALIGN_TOP_MID, 0, 66);
-  for (int d = 0; d < 3; d++)
+  for (int d = 0; d < 4; d++)
     this->dot_page_[d] = make_round(this->dots_, 8, DIM);
+  // scenes: the slots' numbers inside the arc
+  for (int n = 0; n < 3; n++) {
+    this->slot_num_[n] = make_label(this->adjust_, this->f_text_, DIM);
+    lv_label_set_text(this->slot_num_[n], std::to_string(n + 1).c_str());
+    lv_obj_align(this->slot_num_[n], LV_ALIGN_CENTER, px(-90 + n * 90, 122), py(-90 + n * 90, 122));
+    show(this->slot_num_[n], false);
+  }
 
   this->centre_ = make_round(this->adjust_, 176, HUB);
   lv_obj_align(this->centre_, LV_ALIGN_CENTER, 0, 0);
@@ -1204,6 +1281,15 @@ void HomeRing::build_() {
   lv_obj_set_width(this->adj_name_, 150);
   lv_label_set_long_mode(this->adj_name_, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_t *vrow = make_row(this->centre_, 3, LV_FLEX_ALIGN_END);
+  this->vrow_ = vrow;
+  // scenes: a small ring with a piece per light, in its saved colour
+  this->prev_box_ = make_box(this->centre_);
+  lv_obj_set_size(this->prev_box_, 60, 60);
+  for (int k = 0; k < MAX_PREV; k++) {
+    this->prev_[k] = make_wedge(this->prev_box_);
+    lv_obj_add_flag(this->prev_[k], LV_OBJ_FLAG_GESTURE_BUBBLE);
+  }
+  show(this->prev_box_, false);
   this->adj_value_ = make_label(vrow, this->f_value_, TEXT);
   this->adj_unit_ = make_label(vrow, this->f_name_, TEXT);
   lv_obj_set_style_pad_bottom(this->adj_unit_, 6, 0);
@@ -1211,6 +1297,8 @@ void HomeRing::build_() {
   lv_obj_set_style_max_width(this->adj_sub_, 150, 0);
   lv_label_set_long_mode(this->adj_sub_, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_radius(this->adj_sub_, 10, 0);
+  this->adj_date_ = make_label(this->centre_, this->f_small_, DIM);
+  show(this->adj_date_, false);
 
   for (int b = 0; b < 3; b++) {
     this->btn_[b] = make_round(this->adjust_, 44, BTN);
@@ -1516,6 +1604,13 @@ void HomeRing::render_adjust_() {
     uint32_t c = page == P_CT ? ct_col(f) : hue_col((int) (f * 360));
     set_wedge(this->seg_[s], -135 + s * 10.0f, -125 + s * 10.0f + 0.4f, 142, 158, c);
   }
+  bool scene = page == P_SCENE;
+  show(this->track_, !scene);
+  for (int n = 0; n < 3; n++)
+    show(this->slot_num_[n], scene);
+  show(this->vrow_, !scene);
+  show(this->prev_box_, scene);
+  show(this->adj_date_, scene);
   lv_obj_set_style_arc_opa(this->track_, coloured ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_arc_opa(this->track_, coloured ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_INDICATOR);
   // dimmed while the value waits to be sent
@@ -1536,9 +1631,17 @@ void HomeRing::render_adjust_() {
 
   lv_label_set_text(this->page_label_, PAGE_NAME[page]);
   show(this->dots_, pages.size() > 1);
-  for (int d = 0; d < 3; d++) {
+  for (int d = 0; d < 4; d++) {
     show(this->dot_page_[d], d < (int) pages.size());
-    lv_obj_set_style_bg_color(this->dot_page_[d], lv_color_hex(d == this->page_ ? TEXT : 0x4A5665), 0);
+    if (d >= (int) pages.size())
+      continue;
+    uint32_t c = d == this->page_ ? TEXT : 0x4A5665;
+    // the scenes' dot is a ring, so it is clear the light opens one page in
+    bool ring = pages[d] == P_SCENE;
+    lv_obj_set_style_bg_color(this->dot_page_[d], lv_color_hex(c), 0);
+    lv_obj_set_style_bg_opa(this->dot_page_[d], ring ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(this->dot_page_[d], lv_color_hex(c), 0);
+    lv_obj_set_style_border_width(this->dot_page_[d], ring ? 2 : 0, 0);
   }
 
   std::string back = "‹ " + (this->group_ >= 0 ? this->items_[this->group_].name : this->rooms_[this->room_].name);
@@ -1588,6 +1691,8 @@ void HomeRing::render_adjust_() {
   }
   if (it != nullptr && it->known && !it->available)
     sub = "Unavailable";
+  if (scene)
+    this->render_scene_(sub);
   lv_label_set_text(this->adj_sub_, sub.c_str());
   bool pill = heat && !sub.empty() && it->available;
   lv_obj_set_style_bg_opa(this->adj_sub_, pill ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -1604,6 +1709,8 @@ void HomeRing::render_adjust_() {
   std::vector<B> btns;
   if (k == ALL_LIGHTS)
     btns = {{A_POWER, this->lights_on_(this->room_) > 0}};
+  else if (scene)
+    btns = {{A_RESTORE, false}, {A_SAVE, this->confirm_slot_ == this->scene_sel_ && millis() < this->confirm_until_}};
   else if (k == LIGHT && !it->members.empty())
     btns = {{A_POWER, it->on}, {A_MEMBERS, false}};
   else if (k == LIGHT)
@@ -1627,6 +1734,8 @@ void HomeRing::render_adjust_() {
     lv_label_set_text(this->btn_icon_[bi], bt.action == A_PLAY && bt.on ? I_PAUSE : ACTION_ICON[bt.action]);
     lv_obj_set_style_text_color(this->btn_icon_[bi], lv_color_hex(bt.on ? BG : TEXT), 0);
   }
+  if (scene && !this->scenes_[this->scene_sel_].set)
+    lv_obj_set_style_text_color(this->btn_icon_[0], lv_color_hex(0x4A5665), 0);  // nothing to restore
 
   // heating: the valve
   bool valve = heat && it->valve >= 0;
@@ -1640,6 +1749,336 @@ void HomeRing::render_adjust_() {
     lv_obj_set_style_border_color(this->pill_, lv_color_hex(pct > 0 ? kc : 0x1C242E), 0);
     lv_obj_set_style_text_color(this->pill_text_, lv_color_hex(pct > 0 ? TEXT : MUTED), 0);
   }
+}
+
+// ---------- scenes ----------
+
+static uint32_t fnv1a(const std::string &s) {
+  uint32_t h = 2166136261u;
+  for (char c : s)
+    h = (h ^ (uint8_t) c) * 16777619u;
+  return h;
+}
+static std::string scene_key(const std::string &entity, int slot) {
+  char k[16];
+  snprintf(k, sizeof(k), "sc%08x%d", (unsigned) fnv1a(entity), slot);
+  return k;
+}
+// a saved light's colour as shown: its colour or white, stronger the brighter it was
+static uint32_t scene_col(const SceneLight &l) {
+  if (!l.on)
+    return 0x1E2632;
+  uint32_t c = l.mode == 2   ? mixc(hue_col(l.hue), 0xFFFFFF, std::max(0, std::min(100, l.sat)) / 100.0f)
+               : l.mode == 1 ? ct_col(std::max(0.0f, std::min(1.0f, (l.ct - 2000) / 4500.0f)))
+                             : 0xFFC98A;
+  return mixc(c, HUB, 0.35f + 0.65f * std::max(0, std::min(100, l.bri)) / 100.0f);
+}
+
+std::vector<int> HomeRing::scene_lights_(int item) const {
+  const Item &it = this->items_[item];
+  return it.members.empty() ? std::vector<int>{item} : it.members;
+}
+
+void HomeRing::load_scenes_(int item) {
+  if (item < 0 || this->scenes_for_ == this->items_[item].entity)
+    return;
+  this->scenes_for_ = this->items_[item].entity;
+  this->scene_sel_ = 0;
+  this->confirm_slot_ = -1;
+  nvs_handle_t h;
+  bool open = nvs_open("homering", NVS_READONLY, &h) == ESP_OK;
+  for (int s = 0; s < SCENES; s++) {
+    Scene &sc = this->scenes_[s];
+    sc = Scene();
+    size_t len = 0;
+    std::string key = scene_key(this->scenes_for_, s), text;
+    if (!open || nvs_get_blob(h, key.c_str(), nullptr, &len) != ESP_OK || len == 0)
+      continue;
+    text.resize(len);
+    if (nvs_get_blob(h, key.c_str(), text.data(), &len) != ESP_OK)
+      continue;
+    // "<saved>\n" then a line per light: "entity|on|bri|mode|ct|hue|sat"
+    size_t pos = text.find('\n');
+    if (pos == std::string::npos)
+      continue;
+    sc.saved = strtoul(text.c_str(), nullptr, 10);
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos + 1);
+      if (end == std::string::npos)
+        end = text.size();
+      std::string line = text.substr(pos + 1, end - pos - 1);
+      pos = end;
+      size_t bar = line.find('|');
+      if (bar == std::string::npos)
+        continue;
+      SceneLight l;
+      int on = 0;
+      l.entity = line.substr(0, bar);
+      if (sscanf(line.c_str() + bar + 1, "%d|%d|%d|%d|%d|%d", &on, &l.bri, &l.mode, &l.ct, &l.hue, &l.sat) == 6) {
+        l.on = on != 0;
+        sc.lights.push_back(l);
+      }
+    }
+    sc.set = !sc.lights.empty();
+  }
+  if (open)
+    nvs_close(h);
+}
+
+void HomeRing::save_scene_(int item, int slot) {
+  this->load_scenes_(item);
+  Scene sc;
+  sc.set = true;
+  if (this->clock_ != nullptr && this->clock_->now().is_valid())
+    sc.saved = this->clock_->now().timestamp;
+  std::string text = std::to_string(sc.saved) + "\n";
+  for (int j : this->scene_lights_(item)) {
+    const Item &it = this->items_[j];
+    SceneLight l;
+    l.entity = it.entity;
+    l.on = it.on;
+    l.bri = it.dimmable ? it.bri : 100;
+    bool colour = it.has_colour && (it.mode_known ? it.hs_mode : !it.has_ct);
+    l.mode = colour ? 2 : it.has_ct ? 1 : 0;
+    l.ct = it.ct;
+    l.hue = it.hue;
+    l.sat = it.sat;
+    char b[96];
+    snprintf(b, sizeof(b), "|%d|%d|%d|%d|%d|%d\n", l.on ? 1 : 0, l.bri, l.mode, l.ct, l.hue, l.sat);
+    text += l.entity + b;
+    sc.lights.push_back(l);
+  }
+  nvs_handle_t h;
+  bool ok = false;
+  if (nvs_open("homering", NVS_READWRITE, &h) == ESP_OK) {
+    ok = nvs_set_blob(h, scene_key(this->items_[item].entity, slot).c_str(), text.data(), text.size()) == ESP_OK &&
+         nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+  }
+  if (ok)
+    this->backup_scene_(scene_key(this->items_[item].entity, slot), text);
+  ESP_LOGI(TAG, "Saved scene %d of %s (%u lights)%s", slot + 1, this->items_[item].entity.c_str(),
+           (unsigned) sc.lights.size(), ok ? "" : ": could not write to flash");
+  this->scenes_[slot] = sc;
+  this->dirty_ = true;
+}
+
+void HomeRing::restore_scene_(int item, int slot) {
+  const Scene &sc = this->scenes_[slot];
+  // scene.apply sets every light at once, without leaving a scene behind; a template, so the states arrive
+  // as a mapping (spaces keep "} }" from ending the template early)
+  std::string ents = "{{ {";
+  char b[96];
+  uint32_t until = millis() + 4000;
+  for (size_t n = 0; n < sc.lights.size(); n++) {
+    const SceneLight &l = sc.lights[n];
+    ents += (n ? ", '" : "'") + l.entity + "': { 'state': '" + (l.on ? "on" : "off") + "'";
+    if (l.on) {
+      snprintf(b, sizeof(b), ", 'brightness': %d", (int) lroundf(l.bri * 2.55f));
+      ents += b;
+      if (l.mode == 2)
+        snprintf(b, sizeof(b), ", 'hs_color': [%d, %d]", l.hue, l.sat);
+      else if (l.mode == 1)
+        snprintf(b, sizeof(b), ", 'color_temp_kelvin': %d", l.ct);
+      else
+        b[0] = 0;
+      ents += b;
+    }
+    ents += " }";
+    // show it at once
+    auto f = this->by_entity_.find(l.entity);
+    if (f != this->by_entity_.end())
+      for (int j : f->second) {
+        Item &it = this->items_[j];
+        it.on = l.on;
+        if (l.on) {
+          it.bri = l.bri;
+          if (l.mode == 2) {
+            it.hue = l.hue;
+            it.sat = l.sat;
+            it.hs_mode = true;
+          } else if (l.mode == 1) {
+            it.ct = l.ct;
+            it.hs_mode = false;
+          }
+        }
+        it.hold_until = until;
+      }
+  }
+  ents += " } }}";
+  ESP_LOGD(TAG, "scene.apply %s", ents.c_str());
+  api::HomeassistantActionRequest req;
+  req.service = ProgmemStringRef::from_lit("scene.apply");
+  req.data.init(1);
+  auto &t = req.data.emplace_back();
+  t.key = ProgmemStringRef::from_lit("transition");
+  t.value = ProgmemStringRef::from_lit("1");
+  req.data_template.init(1);
+  auto &e = req.data_template.emplace_back();
+  e.key = ProgmemStringRef::from_lit("entities");
+  e.value = ProgmemStringRef(StringRef(ents));
+  api::global_api_server->send_homeassistant_action(req);
+  // the group follows its lights; don't let its own reports flicker meanwhile
+  bool any = false;
+  for (auto &l : sc.lights)
+    any |= l.on;
+  this->items_[item].on = any;
+  this->items_[item].hold_until = until;
+  this->dirty_ = true;
+}
+
+// Each knob's slots are kept apart in Home Assistant's copy, under "<knob name>:<slot key>"
+void HomeRing::backup_scene_(const std::string &key, const std::string &text) {
+  if (this->scene_backup_.empty() || api::global_api_server == nullptr || !api::global_api_server->is_connected())
+    return;  // sent again from the flash on the next connection
+  std::string id = App.get_name() + ":" + key;
+  api::HomeassistantActionRequest req;
+  req.service = ProgmemStringRef::from_lit("esphome.home_ring_scene_saved");
+  req.is_event = true;
+  req.data.init(2);
+  auto &k = req.data.emplace_back();
+  k.key = ProgmemStringRef::from_lit("key");
+  k.value = ProgmemStringRef(StringRef(id));
+  auto &v = req.data.emplace_back();
+  v.key = ProgmemStringRef::from_lit("text");
+  v.value = ProgmemStringRef(StringRef(text));
+  api::global_api_server->send_homeassistant_action(req);
+}
+
+// "v1|" then JSON: { "<knob>:<key>": "<slot as in flash>", ... }. The flash is the working copy: a slot
+// missing there (after a full erase) is filled from the copy; one missing or different in the copy is sent
+// to Home Assistant again (a save while it was away).
+void HomeRing::on_scene_backup_(StringRef value) {
+  std::string s = value.str();
+  if (s.rfind("v1|", 0) != 0)
+    return;
+  JsonDocument doc = json::parse_json(s.substr(3));
+  JsonObject copy = doc.as<JsonObject>();
+  if (copy.isNull())
+    return;
+  std::string prefix = App.get_name() + ":";
+  nvs_handle_t h;
+  if (nvs_open("homering", NVS_READWRITE, &h) != ESP_OK)
+    return;
+  auto read = [&](const char *key, std::string &out) {
+    size_t len = 0;
+    if (nvs_get_blob(h, key, nullptr, &len) != ESP_OK || len == 0)
+      return false;
+    out.resize(len);
+    return nvs_get_blob(h, key, out.data(), &len) == ESP_OK;
+  };
+  int filled = 0, resent = 0;
+  std::set<std::string> in_copy;
+  for (JsonPair kv : copy) {
+    std::string id = kv.key().c_str();
+    if (id.rfind(prefix, 0) != 0)
+      continue;
+    std::string key = id.substr(prefix.size());
+    const char *text = kv.value().as<const char *>();
+    if (key.size() > 15 || text == nullptr)
+      continue;
+    in_copy.insert(key);
+    std::string have;
+    if (!read(key.c_str(), have)) {
+      if (nvs_set_blob(h, key.c_str(), text, strlen(text)) == ESP_OK)
+        filled++;
+    } else if (have != text) {
+      this->backup_scene_(key, have);
+      resent++;
+    }
+  }
+  // slots in the flash the copy does not have
+  std::vector<std::string> missing;
+  nvs_iterator_t it = nullptr;
+  esp_err_t err = nvs_entry_find("nvs", "homering", NVS_TYPE_BLOB, &it);
+  while (err == ESP_OK) {
+    nvs_entry_info_t info;
+    nvs_entry_info(it, &info);
+    if (strncmp(info.key, "sc", 2) == 0 && !in_copy.count(info.key))
+      missing.push_back(info.key);
+    err = nvs_entry_next(&it);
+  }
+  nvs_release_iterator(it);
+  for (auto &key : missing) {
+    std::string have;
+    if (read(key.c_str(), have)) {
+      this->backup_scene_(key, have);
+      resent++;
+    }
+  }
+  if (filled)
+    nvs_commit(h);
+  nvs_close(h);
+  if (filled || resent)
+    ESP_LOGI(TAG, "Scenes: %d brought back from Home Assistant, %d sent to it", filled, resent);
+  if (filled) {
+    this->scenes_for_.clear();  // read them again
+    this->dirty_ = true;
+  }
+}
+
+void HomeRing::render_scene_(std::string &sub) {
+  int i = this->slot_item_(this->slot_);
+  this->load_scenes_(i);
+  char b[48];
+  // the arc: a piece per slot, striped in its lights' colours
+  for (int s = 0; s < SCENES; s++) {
+    const Scene &sc = this->scenes_[s];
+    bool sel = s == this->scene_sel_;
+    float a0 = -135 + s * 90 + 3, w = 84;
+    int bands = sc.set ? std::min<int>(sc.lights.size(), 9) : 1;
+    for (int k = 0; k < 9; k++) {
+      lv_obj_t *seg = this->seg_[s * 9 + k];
+      if (k >= bands) {
+        show(seg, false);
+        continue;
+      }
+      uint32_t c = sc.set ? scene_col(sc.lights[k * sc.lights.size() / bands]) : (sel ? 0x2A3646 : TRACK);
+      if (!sel)
+        c = mixc(c, BG, 0.5f);
+      set_wedge(seg, a0 + w * k / bands, a0 + w * (k + 1) / bands, sel ? 138 : 143, sel ? 162 : 157, c);
+    }
+    lv_obj_set_style_text_color(this->slot_num_[s], lv_color_hex(sel ? TEXT : 0x4A5665), 0);
+  }
+  // the centre: the chosen slot, a piece per light
+  const Scene &sc = this->scenes_[this->scene_sel_];
+  int m = sc.set ? std::min<int>(sc.lights.size(), MAX_PREV) : 0;
+  for (int k = 0; k < MAX_PREV; k++) {
+    if (k >= std::max(m, 1)) {
+      show(this->prev_[k], false);
+      continue;
+    }
+    if (m == 0) {
+      set_wedge(this->prev_[k], -180, 180, 27, 29, 0x2A3646);
+      continue;
+    }
+    float gap = m > 1 ? 3 : 0;
+    float a0 = -180 + 360.0f * k / m, a1 = -180 + 360.0f * (k + 1) / m;
+    set_wedge(this->prev_[k], a0 + gap / 2, a1 - gap / 2, 16, 29, scene_col(sc.lights[k * sc.lights.size() / m]));
+  }
+  if (!sc.set) {
+    sub = "Empty · tap Save";
+    lv_label_set_text(this->adj_date_, "");
+  } else {
+    int on = 0, sum = 0;
+    for (auto &l : sc.lights)
+      if (l.on) {
+        on++;
+        sum += l.bri;
+      }
+    if (sc.lights.size() > 1)
+      snprintf(b, sizeof(b), on ? "%d of %u on · %d %%" : "All off", on, (unsigned) sc.lights.size(),
+               on ? sum / on : 0);
+    else
+      snprintf(b, sizeof(b), on ? "%d %%" : "Off", on ? sum : 0);
+    sub = b;
+    std::string date = "Saved";
+    if (sc.saved > 0)
+      date = ESPTime::from_epoch_local(sc.saved).strftime("Saved %d %b");
+    lv_label_set_text(this->adj_date_, date.c_str());
+  }
+  if (this->confirm_slot_ == this->scene_sel_ && millis() < this->confirm_until_)
+    sub = "Tap Save again to replace";
 }
 
 void HomeRing::dump_config() {

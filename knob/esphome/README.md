@@ -12,6 +12,7 @@ Keep the `components` folder next to the YAML: the ESPHome dashboard needs it th
 - Turn to choose, tap a slice to open it, tap the centre to go back. Only the knob changes values; on a light, swipe left or right for Warm / cool and Colour.
 - What shows: put the label **Home Ring** on the things you want. With no label anywhere, everything shows. A Home Assistant light group opens into its own lights from a button on its screen.
 - Each room slice shows its name and dots for lights on (yellow), music playing (green) and heating on (orange).
+- Lights and light groups have a Scenes page, one swipe right of Brightness: three slots kept on the knob. Save stores how the lights are now (a second tap replaces a saved slot), Restore sets them all at once with Home Assistant's `scene.apply`. With the scenes sensor (setup step 7) Home Assistant keeps a copy, and a knob whose flash was erased gets its scenes back when it connects.
 - The centre of the home ring shows the time, the date, the outside temperature (set `outside` in the script) and the knob's battery, red below 10 %.
 - The `test_turn` action turns the ring as the knob would, for trying things out from Home Assistant.
 - The knob follows every thing in the list live. Home Assistant takes that list when it connects, so when the room list gains new things, the knob restarts once by itself.
@@ -26,6 +27,7 @@ The screen uses ESPHome's built-in `JC3636W518V2` model, so it needs **ESPHome 2
 4. **First flash over USB-C.** Hold BOOT while plugging in. If the computer doesn't see the board, turn the USB-C plug over: the plug's orientation decides which of the two chips it reaches.
 5. **Adopt the knob in Home Assistant.** On the ESPHome device in Home Assistant, open **Configure** and turn on **Allow the device to perform Home Assistant actions**. Without it the knob can't switch the light.
 6. **Add the room list script.** In Home Assistant, go to Settings → Scripts → Add script → ⋮ → Edit in YAML, paste [home_ring_knob_rooms.yaml](../home-assistant/home_ring_knob_rooms.yaml) and save. Check that its entity id is `script.home_ring_knob_rooms`. The knob runs it each time it connects. The script sends back the floors and rooms with their lights, blinds, speakers and heating. The knob saves the list in flash, so after waking it has the rooms within about a second. The test screen shows a count above the level, such as "4 floors, 13 rooms, 108 things".
+7. **Add the scenes sensor (optional, recommended).** Paste [home_ring_knob_scenes.yaml](../home-assistant/home_ring_knob_scenes.yaml) into `configuration.yaml` (or a package) and restart Home Assistant. It keeps a copy of the knob's scenes, so they survive a full erase of the knob. If you already have a `template:` section, add the block under it.
 
 ## What to check
 

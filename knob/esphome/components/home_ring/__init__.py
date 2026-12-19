@@ -26,6 +26,7 @@ CONF_BATTERY = "battery"
 CONF_STEP_NUMBER = "step_number"
 CONF_SEND_DELAY_NUMBER = "send_delay_number"
 CONF_ON_FEEDBACK = "on_feedback"
+CONF_SCENE_BACKUP = "scene_backup"
 
 home_ring_ns = cg.esphome_ns.namespace("home_ring")
 HomeRing = home_ring_ns.class_("HomeRing", cg.Component)
@@ -49,6 +50,8 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Required(CONF_SEND_DELAY_NUMBER): cv.use_id(number.Number),
         # kind: 0 a step, 1 an end stop (or a step that changed nothing), 2 a tap
         cv.Optional(CONF_ON_FEEDBACK): automation.validate_automation({}),
+        # the Home Assistant sensor that keeps a copy of the scenes (home_ring_knob_scenes.yaml); "" for none
+        cv.Optional(CONF_SCENE_BACKUP, default="sensor.home_ring_knob_scenes"): cv.string,
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -65,6 +68,7 @@ async def to_code(config):
         cg.add(getattr(var, "set_" + f)(font.get_lv_font()))
     cg.add(var.set_step_number(await cg.get_variable(config[CONF_STEP_NUMBER])))
     cg.add(var.set_send_delay_number(await cg.get_variable(config[CONF_SEND_DELAY_NUMBER])))
+    cg.add(var.set_scene_backup(config[CONF_SCENE_BACKUP]))
     if CONF_TIME_ID in config:
         cg.add(var.set_clock(await cg.get_variable(config[CONF_TIME_ID])))
     if CONF_BATTERY in config:

@@ -21,9 +21,9 @@ namespace home_ring {
 enum Kind : uint8_t { LIGHT, BLIND, SPEAKER, HEAT, ALL_LIGHTS };
 enum Screen : uint8_t { HOME, ROOM, ADJUST };
 // what the knob sets on the adjust screen; a light can have several, swiped between
-enum Page : uint8_t { P_BRI, P_CT, P_HUE, P_POS, P_VOL, P_TEMP };
+enum Page : uint8_t { P_BRI, P_CT, P_HUE, P_POS, P_VOL, P_TEMP, P_SCENE };
 // what a button in the gap at the bottom does
-enum Action : uint8_t { A_POWER, A_MEMBERS, A_UP, A_STOP, A_DOWN, A_PREV, A_PLAY, A_NEXT };
+enum Action : uint8_t { A_POWER, A_MEMBERS, A_UP, A_STOP, A_DOWN, A_PREV, A_PLAY, A_NEXT, A_RESTORE, A_SAVE };
 
 // One thing from the room list, with its state as Home Assistant last reported it.
 struct Item {
@@ -39,6 +39,7 @@ struct Item {
   int bri{0};                // light brightness 0-100
   int ct{2700}, ct_min{2000}, ct_max{6500};  // colour temperature, kelvin
   int hue{30}, sat{100};
+  bool hs_mode{false}, mode_known{false};  // showing a colour (not white), as color_mode says
   int pos{0};                // blind position 0-100 (100 open)
   bool has_pos{false};
   int vol{0};                // speaker volume 0-100
@@ -48,6 +49,21 @@ struct Item {
   float tmin{5}, tmax{30};
   int valve{-1};             // heating: valve opening 0-100 (KNX command_value), -1 unknown
   uint32_t hold_until{0};    // ignore reports until then: the knob owns the value while it is used
+};
+
+// A light's state kept in a scene slot
+struct SceneLight {
+  std::string entity;
+  bool on{false};
+  int bri{0};
+  int mode{0};  // 0 brightness only, 1 warm / cool, 2 colour
+  int ct{2700}, hue{0}, sat{0};
+};
+// One of a light's (or group's) scene slots, kept in flash
+struct Scene {
+  bool set{false};
+  uint32_t saved{0};  // when, seconds since 1970; 0 unknown
+  std::vector<SceneLight> lights;
 };
 
 struct Room {
@@ -75,6 +91,7 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   void set_battery(sensor::Sensor *s) { this->battery_ = s; }
   void set_step_number(number::Number *n) { this->step_number_ = n; }
   void set_send_delay_number(number::Number *n) { this->send_delay_number_ = n; }
+  void set_scene_backup(const std::string &entity) { this->scene_backup_ = entity; }
   template<typename F> void add_on_feedback_callback(F &&cb) { this->feedback_.add(std::forward<F>(cb)); }
 
   /// The room list: "v1|" then JSON (see the Home Assistant script). Returns false if it can't be read.
@@ -109,6 +126,14 @@ class HomeRing : public Component, public api::CustomAPIDevice {
 
   // ----- adjusting -----
   std::vector<Page> pages_() const;  // the pages of the open thing
+  int first_page_() const;           // where a thing opens: brightness, also when scenes come before it
+  std::vector<int> scene_lights_(int item) const;
+  void load_scenes_(int item);
+  void save_scene_(int item, int slot);
+  void restore_scene_(int item, int slot);
+  void render_scene_(std::string &sub);
+  void backup_scene_(const std::string &key, const std::string &text);  // a copy to Home Assistant
+  void on_scene_backup_(StringRef value);                               // Home Assistant's copy came in
   Page page_kind_() const;
   float current_value_() const;      // the open page's value as Home Assistant reports it
   float vmin_() const;
@@ -182,6 +207,13 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   uint32_t last_turn_{0};
   float turn_speed_{0};
   uint32_t last_swipe_{0};
+  static const int SCENES = 3;
+  Scene scenes_[SCENES];
+  std::string scene_backup_;
+  std::string scenes_for_;  // whose scenes are in scenes_
+  int scene_sel_{0};
+  int confirm_slot_{-1};    // a filled slot waiting for a second tap of Save
+  uint32_t confirm_until_{0};
   static constexpr float GLIDE_TAU_MS = 85;  // the glide's time constant: one step settles in ~0.3 s
   float anim_off_{0};       // degrees the ring is still drawn turned back
   uint32_t anim_last_{0};
@@ -204,7 +236,9 @@ class HomeRing : public Component, public api::CustomAPIDevice {
       *hub_foot_{nullptr}, *hub_batt_{nullptr};
   lv_obj_t *seg_[SEGMENTS]{};
   lv_obj_t *track_{nullptr}, *now_bg_{nullptr}, *now_{nullptr}, *page_label_{nullptr};
-  lv_obj_t *dots_{nullptr}, *dot_page_[3]{};
+  lv_obj_t *dots_{nullptr}, *dot_page_[4]{};
+  static const int MAX_PREV = 12;
+  lv_obj_t *vrow_{nullptr}, *prev_box_{nullptr}, *prev_[MAX_PREV]{}, *adj_date_{nullptr}, *slot_num_[3]{};
   lv_obj_t *centre_{nullptr}, *back_line_{nullptr}, *adj_name_{nullptr}, *adj_value_{nullptr}, *adj_unit_{nullptr},
       *adj_sub_{nullptr};
   lv_obj_t *btn_[3]{}, *btn_icon_[3]{};
