@@ -21,7 +21,7 @@ namespace home_ring {
 enum Kind : uint8_t { LIGHT, BLIND, SPEAKER, HEAT, ALL_LIGHTS };
 enum Screen : uint8_t { HOME, ROOM, ADJUST };
 // what the knob sets on the adjust screen; a light can have several, swiped between
-enum Page : uint8_t { P_BRI, P_CT, P_HUE, P_POS, P_VOL, P_TEMP, P_SCENE };
+enum Page : uint8_t { P_BRI, P_CT, P_HUE, P_POS, P_VOL, P_TEMP, P_SCENE, P_TILT };
 // what a button in the gap at the bottom does
 enum Action : uint8_t { A_POWER, A_MEMBERS, A_UP, A_STOP, A_DOWN, A_PREV, A_PLAY, A_NEXT, A_RESTORE, A_SAVE };
 
@@ -42,6 +42,8 @@ struct Item {
   bool hs_mode{false}, mode_known{false};  // showing a colour (not white), as color_mode says
   int pos{0};                // blind position 0-100 (100 open)
   bool has_pos{false};
+  bool has_tilt{false};       // a raffstore: slats that tilt
+  int tilt{0};               // slat tilt 0-100 (100 open)
   int vol{0};                // speaker volume 0-100
   std::string title;         // what the speaker plays
   float cur{NAN};            // heating: room temperature
@@ -51,13 +53,15 @@ struct Item {
   uint32_t hold_until{0};    // ignore reports until then: the knob owns the value while it is used
 };
 
-// A light's state kept in a scene slot
+// A light's or blind's state kept in a scene slot
 struct SceneLight {
   std::string entity;
-  bool on{false};
-  int bri{0};
-  int mode{0};  // 0 brightness only, 1 warm / cool, 2 colour
-  int ct{2700}, hue{0}, sat{0};
+  bool on{false};  // a light on, a blind open
+  int bri{0};      // a light's brightness; a blind's position
+  int mode{0};     // 0 brightness only, 1 warm / cool, 2 colour, 3 a blind
+  int ct{2700};    // a blind: its slats' tilt, -1 none
+  int hue{0};      // a blind: 1 if it goes to a position, 0 if only open / closed
+  int sat{0};
 };
 // One of a light's (or group's) scene slots, kept in flash
 struct Scene {
@@ -126,7 +130,7 @@ class HomeRing : public Component, public api::CustomAPIDevice {
 
   // ----- adjusting -----
   std::vector<Page> pages_() const;  // the pages of the open thing
-  int first_page_() const;           // where a thing opens: brightness, also when scenes come before it
+  int first_page_() const;           // where a thing opens: brightness or position, also with scenes before it
   std::vector<int> scene_lights_(int item) const;
   void load_scenes_(int item);
   void save_scene_(int item, int slot);

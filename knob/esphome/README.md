@@ -12,7 +12,8 @@ Keep the `components` folder next to the YAML: the ESPHome dashboard needs it th
 - Turn to choose, tap a slice to open it, tap the centre to go back. Only the knob changes values; on a light, swipe left or right for Warm / cool and Colour.
 - What shows: put the label **Home Ring** on the things you want. With no label anywhere, everything shows. A Home Assistant light group opens into its own lights from a button on its screen.
 - Each room slice shows its name and dots for lights on (yellow), music playing (green) and heating on (orange).
-- Lights and light groups have a Scenes page, one swipe right of Brightness: three slots kept on the knob. Save stores how the lights are now (a second tap replaces a saved slot), Restore sets them all at once with Home Assistant's `scene.apply`. With the scenes sensor (setup step 7) Home Assistant keeps a copy, and a knob whose flash was erased gets its scenes back when it connects.
+- Blinds whose slats tilt (raffstores) have a Tilt page, one swipe left of Position.
+- Lights, light groups and blinds have a Scenes page, one swipe right of Brightness (or Position): three slots kept on the knob. Save stores how the lights are now (a second tap replaces a saved slot), Restore sets them all at once with Home Assistant's `scene.apply`. With the scenes sensor (setup step 7) Home Assistant keeps a copy, and a knob whose flash was erased gets its scenes back when it connects.
 - The centre of the home ring shows the time, the date, the outside temperature (set `outside` in the script) and the knob's battery, red below 10 %.
 - The `test_turn` action turns the ring as the knob would, for trying things out from Home Assistant.
 - The knob follows every thing in the list live. Home Assistant takes that list when it connects, so when the room list gains new things, the knob restarts once by itself.

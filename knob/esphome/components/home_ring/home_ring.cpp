@@ -29,7 +29,7 @@ static const char *const ACTION_ICON[] = {"\U000F0425", "\U000F1255", "\U000F014
                                           "\U000F099B", "\U000F0193"};
 static const char *const I_PAUSE = "\U000F03E4", *const I_POINTER = "\U000F035D";
 static const char *const PAGE_NAME[] = {"BRIGHTNESS", "WARM / COOL", "COLOUR", "POSITION", "VOLUME",
-                                        "TARGET TEMPERATURE", "SCENES"};
+                                        "TARGET TEMPERATURE", "SCENES", "TILT"};
 
 static uint32_t mixc(uint32_t a, uint32_t b, float p) {  // a * p + b * (1 - p)
   uint32_t out = 0;
@@ -159,6 +159,7 @@ static Item item_from(JsonObject i, int room) {
     it.ct_max = t[1] | 6500;
   }
   it.has_colour = (int) (i["c"] | 0) != 0;
+  it.has_tilt = (int) (i["a"] | 0) != 0;
   JsonArray r = i["r"].as<JsonArray>();
   if (!r.isNull() && r.size() == 2) {
     it.tmin = r[0] | 5.0f;
@@ -178,6 +179,7 @@ static void keep_state(Item &to, const Item &from) {
   to.sat = from.sat;
   to.pos = from.pos;
   to.has_pos = from.has_pos;
+  to.tilt = from.tilt;
   to.vol = from.vol;
   to.title = from.title;
   to.cur = from.cur;
@@ -290,7 +292,7 @@ bool HomeRing::set_rooms(const std::string &text) {
   return true;
 }
 
-enum Field : uint8_t { F_STATE, F_BRI, F_CT, F_HS, F_POS, F_VOL, F_TITLE, F_CUR, F_TARGET, F_VALVE, F_MODE };
+enum Field : uint8_t { F_STATE, F_BRI, F_CT, F_HS, F_POS, F_VOL, F_TITLE, F_CUR, F_TARGET, F_VALVE, F_MODE, F_TILT };
 
 // what a subscription's callback needs, one pointer, so the callback is stored without a heap copy
 struct SubCtx {
@@ -314,6 +316,8 @@ bool HomeRing::subscribe_(int item) {
       break;
     case BLIND:
       subs.push_back({"current_position", F_POS});
+      if (it.has_tilt)
+        subs.push_back({"current_tilt_position", F_TILT});
       break;
     case SPEAKER:
       subs.insert(subs.end(), {{"volume_level", F_VOL}, {"media_title", F_TITLE}});
@@ -415,6 +419,10 @@ void HomeRing::on_state_(int index, uint8_t field, StringRef value) {
       break;
     case F_VALVE:
       it.valve = is_num ? (int) lroundf(num) : -1;
+      break;
+    case F_TILT:
+      if (is_num)
+        it.tilt = (int) lroundf(num);
       break;
     case F_MODE:
       if (s == "None" || s == "unknown")
@@ -579,7 +587,9 @@ std::vector<Page> HomeRing::pages_() const {
       return p;
     }
     case BLIND:
-      return {P_POS};
+      if (it.has_tilt)
+        return {P_SCENE, P_POS, P_TILT};
+      return {P_SCENE, P_POS};
     case SPEAKER:
       return {P_VOL};
     case HEAT:
@@ -591,7 +601,7 @@ std::vector<Page> HomeRing::pages_() const {
 int HomeRing::first_page_() const {
   auto p = this->pages_();
   for (size_t k = 0; k < p.size(); k++)
-    if (p[k] == P_BRI)
+    if (p[k] == P_BRI || p[k] == P_POS)
       return k;
   return 0;
 }
@@ -629,6 +639,8 @@ float HomeRing::current_value_() const {
       return std::isnan(it.target) ? 20.0f : it.target;
     case P_SCENE:
       return this->scene_sel_;
+    case P_TILT:
+      return it.tilt;
   }
   return 0;
 }
@@ -709,6 +721,9 @@ void HomeRing::set_value_(float v) {
         break;
       case P_TEMP:
         it.target = v;
+        break;
+      case P_TILT:
+        it.tilt = (int) v;
         break;
       case P_SCENE:
         break;
@@ -796,6 +811,9 @@ void HomeRing::send_() {
     case P_TEMP:
       snprintf(b, sizeof(b), "%.1f", v);
       this->call_("climate.set_temperature", entity, "temperature", b);
+      break;
+    case P_TILT:
+      this->call_("cover.set_cover_tilt_position", entity, "tilt_position", std::to_string((int) v));
       break;
     case P_SCENE:
       break;
@@ -1676,6 +1694,8 @@ void HomeRing::render_adjust_() {
     sub = v < 3000 ? "Warm white" : v < 4500 ? "Neutral white" : "Cool white";
   else if (page == P_HUE)
     sub = "Colour";
+  else if (page == P_TILT)
+    sub = v <= 0 ? "Slats closed" : v >= 100 ? "Slats open" : "Slats tilted";
   else if (k == LIGHT && !it->members.empty()) {
     snprintf(b, sizeof(b), "%d of %u on", this->members_on_(i), (unsigned) it->members.size());
     sub = b;
@@ -1768,6 +1788,8 @@ static std::string scene_key(const std::string &entity, int slot) {
 static uint32_t scene_col(const SceneLight &l) {
   if (!l.on)
     return 0x1E2632;
+  if (l.mode == 3)  // a blind: its colour, stronger the further open
+    return mixc(KIND_COLOUR[BLIND], HUB, 0.35f + 0.65f * std::max(0, std::min(100, l.bri)) / 100.0f);
   uint32_t c = l.mode == 2   ? mixc(hue_col(l.hue), 0xFFFFFF, std::max(0, std::min(100, l.sat)) / 100.0f)
                : l.mode == 1 ? ct_col(std::max(0.0f, std::min(1.0f, (l.ct - 2000) / 4500.0f)))
                              : 0xFFC98A;
@@ -1837,12 +1859,21 @@ void HomeRing::save_scene_(int item, int slot) {
     SceneLight l;
     l.entity = it.entity;
     l.on = it.on;
-    l.bri = it.dimmable ? it.bri : 100;
-    bool colour = it.has_colour && (it.mode_known ? it.hs_mode : !it.has_ct);
-    l.mode = colour ? 2 : it.has_ct ? 1 : 0;
-    l.ct = it.ct;
-    l.hue = it.hue;
-    l.sat = it.sat;
+    if (it.kind == BLIND) {
+      l.mode = 3;
+      l.bri = it.has_pos ? it.pos : (it.on ? 100 : 0);
+      l.on = l.bri > 0;
+      l.ct = it.has_tilt ? it.tilt : -1;
+      l.hue = it.has_pos ? 1 : 0;
+      l.sat = 0;
+    } else {
+      l.bri = it.dimmable ? it.bri : 100;
+      bool colour = it.has_colour && (it.mode_known ? it.hs_mode : !it.has_ct);
+      l.mode = colour ? 2 : it.has_ct ? 1 : 0;
+      l.ct = it.ct;
+      l.hue = it.hue;
+      l.sat = it.sat;
+    }
     char b[96];
     snprintf(b, sizeof(b), "|%d|%d|%d|%d|%d|%d\n", l.on ? 1 : 0, l.bri, l.mode, l.ct, l.hue, l.sat);
     text += l.entity + b;
@@ -1872,8 +1903,19 @@ void HomeRing::restore_scene_(int item, int slot) {
   uint32_t until = millis() + 4000;
   for (size_t n = 0; n < sc.lights.size(); n++) {
     const SceneLight &l = sc.lights[n];
-    ents += (n ? ", '" : "'") + l.entity + "': { 'state': '" + (l.on ? "on" : "off") + "'";
-    if (l.on) {
+    bool blind = l.mode == 3;
+    ents += (n ? ", '" : "'") + l.entity + "': { 'state': '" +
+            (blind ? (l.on ? "open" : "closed") : (l.on ? "on" : "off")) + "'";
+    if (blind) {
+      if (l.hue) {
+        snprintf(b, sizeof(b), ", 'current_position': %d", l.bri);
+        ents += b;
+      }
+      if (l.ct >= 0) {
+        snprintf(b, sizeof(b), ", 'current_tilt_position': %d", l.ct);
+        ents += b;
+      }
+    } else if (l.on) {
       snprintf(b, sizeof(b), ", 'brightness': %d", (int) lroundf(l.bri * 2.55f));
       ents += b;
       if (l.mode == 2)
@@ -1891,7 +1933,12 @@ void HomeRing::restore_scene_(int item, int slot) {
       for (int j : f->second) {
         Item &it = this->items_[j];
         it.on = l.on;
-        if (l.on) {
+        if (blind) {
+          if (l.hue)
+            it.pos = l.bri;
+          if (l.ct >= 0)
+            it.tilt = l.ct;
+        } else if (l.on) {
           it.bri = l.bri;
           if (l.mode == 2) {
             it.hue = l.hue;
@@ -2066,7 +2113,13 @@ void HomeRing::render_scene_(std::string &sub) {
         on++;
         sum += l.bri;
       }
-    if (sc.lights.size() > 1)
+    const SceneLight &l0 = sc.lights[0];
+    if (l0.mode == 3) {
+      std::string t = !l0.on ? "Closed" : (l0.hue && l0.bri < 100) ? "Open " + std::to_string(l0.bri) + " %" : "Open";
+      if (l0.ct >= 0)
+        t += " · slats " + std::to_string(l0.ct) + " %";
+      snprintf(b, sizeof(b), "%s", t.c_str());
+    } else if (sc.lights.size() > 1)
       snprintf(b, sizeof(b), on ? "%d of %u on · %d %%" : "All off", on, (unsigned) sc.lights.size(),
                on ? sum / on : 0);
     else

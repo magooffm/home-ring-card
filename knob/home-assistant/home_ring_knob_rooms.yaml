@@ -28,7 +28,7 @@
 #   {"f":[{"n":"Ground floor","r":[{"n":"Kitchen","i":[{"e":"light.kitchen_ceiling","n":"Ceiling","k":"l"}]}]}]}
 #   k: l light, b blind, s speaker, h heating; a light group also has "m": [{"e": ..., "n": ...}] (its members)
 #   what a thing can do: "d": 0 a light that only switches, "t": [min, max] warm/cool in kelvin, "c": 1 colour,
-#   "r": [min, max] a thermostat's range. "o": the outside temperature sensor.
+#   "r": [min, max] a thermostat's range, "a": 1 a blind whose slats tilt (raffstore). "o": the outside temperature sensor.
 
 alias: Home Ring knob rooms
 description: Sends the floors, rooms and their lights, blinds, speakers and heating to a Home Ring knob.
@@ -62,6 +62,10 @@ sequence:
             {%- endif -%}
             {%- if modes | select('in', ['hs', 'xy', 'rgb', 'rgbw', 'rgbww']) | list -%}
               {%- set c.d = dict(c.d, c=1) -%}
+            {%- endif -%}
+          {%- elif e.startswith('cover.') -%}
+            {%- if (state_attr(e, 'supported_features') or 0) | int | bitwise_and(128) > 0 -%}
+              {%- set c.d = dict(c.d, a=1) -%}
             {%- endif -%}
           {%- elif e.startswith('climate.') -%}
             {%- set c.d = dict(c.d, r=[state_attr(e, 'min_temp') or 5, state_attr(e, 'max_temp') or 30]) -%}
