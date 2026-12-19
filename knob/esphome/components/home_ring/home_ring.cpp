@@ -564,6 +564,8 @@ std::string HomeRing::room_sub_(int room) const {
     snprintf(b, sizeof(b), "%d %s", n, n == 1 ? "light" : "lights");
     out += (out.empty() ? "" : " · ") + std::string(b);
   }
+  if (this->room_has_(room, SPEAKER))
+    out += (out.empty() ? "" : " · ") + std::string("music");
   return out.empty() ? "All off" : out;
 }
 
@@ -1175,6 +1177,8 @@ void HomeRing::build_() {
   // the selected slice and its outline are drawn above the others, so no neighbour covers the outline
   this->outline_ = make_wedge(this->browse_);
   this->sel_slice_ = make_wedge(this->browse_);
+  for (int i = 0; i < MAX_SLICES; i++)
+    this->level_[i] = make_wedge(this->browse_);
   for (int i = 0; i < MAX_SLICES; i++) {
     this->icon_[i] = make_label(this->browse_, this->f_icons_, TEXT);
     show(this->icon_[i], false);
@@ -1438,6 +1442,7 @@ void HomeRing::render_browse_() {
   for (int i = 0; i < MAX_SLICES; i++) {
     show(this->slice_[i], false);
     show(this->band_[i], false);
+    show(this->level_[i], false);
     show(this->icon_[i], false);
     for (int d = 0; d < 3; d++)
       show(this->dot_[i][d], false);
@@ -1454,14 +1459,10 @@ void HomeRing::render_browse_() {
     if (home) {
       fill = mixw(this->floors_[this->rooms_[i].floor].hue, is_sel ? 0.5f : (i % 2 ? 0.39f : 0.31f));
     } else {
+      // quiet slices in the floor's colour, like the floors ring; what is on shows in the icon and the rim
       kind = this->slot_kind_(i);
       active = this->slot_active_(i);
-      if (kind == HEAT) {
-        const Item &h = this->items_[this->slot_item_(i)];
-        fill = mixw(temp_col(h.cur - h.target), is_sel ? 0.9f : 0.62f);
-      } else {
-        fill = mixw(KIND_COLOUR[kind], active ? (is_sel ? 0.86f : 0.72f) : (is_sel ? 0.34f : 0.17f));
-      }
+      fill = mixw(this->floors_[this->rooms_[this->room_].floor].hue, is_sel ? 0.36f : (i % 2 ? 0.24f : 0.18f));
     }
     if (is_sel)
       sel_fill = fill;
@@ -1472,14 +1473,44 @@ void HomeRing::render_browse_() {
     } else {
       set_wedge(this->slice_[i], a0, a1 - gap, r0, r1, fill);
     }
+    int it = home ? -1 : this->slot_item_(i);
+    const Item *thing = it >= 0 ? &this->items_[it] : nullptr;
+    uint32_t kc = KIND_COLOUR[kind];
+    if (thing != nullptr && kind == HEAT && !std::isnan(thing->cur) && !std::isnan(thing->target))
+      kc = temp_col(thing->cur - thing->target);
     if (!home && !is_sel && other >= 16) {
-      int it = this->slot_item_(i);
-      bool group = it >= 0 && !this->items_[it].members.empty();
+      // the icon: lit in its kind's colour when on, grey when off
+      bool group = thing != nullptr && !thing->members.empty();
       lv_label_set_text(this->icon_[i], group ? ICON[ALL_LIGHTS] : ICON[kind]);
-      lv_obj_set_style_text_color(this->icon_[i],
-                                  lv_color_hex(kind == HEAT || active ? on_col(fill) : KIND_COLOUR[kind]), 0);
-      lv_obj_align(this->icon_[i], LV_ALIGN_CENTER, px(c, mid), py(c, mid));
+      lv_obj_set_style_text_color(this->icon_[i], lv_color_hex(active ? kc : 0x4A5665), 0);
+      lv_obj_align(this->icon_[i], LV_ALIGN_CENTER, px(c, mid + 4), py(c, mid + 4));
       show(this->icon_[i], true);
+      // a group: how many of its lights are on, under the icon
+      if (group && other >= 24) {
+        char g[12];
+        snprintf(g, sizeof(g), "%d/%u", this->members_on_(it), (unsigned) thing->members.size());
+        lv_label_set_text(this->name_[i], g);
+        lv_obj_set_style_text_color(this->name_[i], lv_color_hex(active ? MUTED : 0x4A5665), 0);
+        lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid - 22), py(c, mid - 22));
+        show(this->name_[i], true);
+      }
+    }
+    if (thing != nullptr) {
+      // along the rim: how bright, how far open, how loud, how far the valve is open
+      float frac = 0;
+      uint32_t lc = KIND_COLOUR[kind];
+      if (kind == LIGHT)
+        frac = thing->on ? (thing->dimmable || !thing->members.empty() ? thing->bri / 100.0f : 1.0f) : 0;
+      else if (kind == BLIND)
+        frac = thing->pos / 100.0f;
+      else if (kind == SPEAKER)
+        frac = thing->on ? thing->vol / 100.0f : 0;
+      else if (kind == HEAT)
+        frac = thing->valve > 0 ? thing->valve / 100.0f : 0;
+      frac = std::max(0.0f, std::min(1.0f, frac));
+      float w = (a1 - gap - a0) * frac;
+      if (w >= 1 && thing->available)
+        set_wedge(this->level_[i], a0, roundf(a0 + w), r1 - 7, r1, mixc(lc, fill, is_sel ? 1.0f : 0.8f));
     }
     if (home && !is_sel) {
       // the name, level, in the middle of the slice (rotated text costs a third of every frame)
@@ -1488,6 +1519,8 @@ void HomeRing::render_browse_() {
       lv_obj_set_style_text_color(this->name_[i], lv_color_hex(on_col(fill)), 0);
       lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, rl), py(c, rl));
       show(this->name_[i], other >= 12);
+    }
+    if (home) {
       // what is going on in the room: lights on, music playing, heating on; side by side near the rim
       bool act[3] = {this->lights_on_(i) > 0, this->room_has_(i, SPEAKER), this->room_has_(i, HEAT)};
       int count = act[0] + act[1] + act[2], k = 0;

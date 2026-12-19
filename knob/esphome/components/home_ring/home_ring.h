@@ -233,7 +233,8 @@ class HomeRing : public Component, public api::CustomAPIDevice {
   lv_obj_t *browse_{nullptr}, *adjust_{nullptr};
   lv_obj_t *outline_{nullptr};
   lv_obj_t *slice_[MAX_SLICES]{}, *band_[MAX_SLICES]{}, *icon_[MAX_SLICES]{}, *name_[MAX_SLICES]{};
-  lv_obj_t *dot_[MAX_SLICES][3]{};  // a room's lights on, speaker playing, heating on
+  lv_obj_t *dot_[MAX_SLICES][3]{};
+  lv_obj_t *level_[MAX_SLICES]{};  // a thing's brightness, position, volume or valve, along the rim  // a room's lights on, speaker playing, heating on
   static const int NAME_W = 70;
   lv_obj_t *pointer_{nullptr}, *sel_name_{nullptr}, *sel_sub_{nullptr}, *sel_slice_{nullptr};
   lv_obj_t *hub_{nullptr}, *hub_name_{nullptr}, *hub_temp_{nullptr}, *hub_sub_{nullptr}, *hub_dot_{nullptr},
