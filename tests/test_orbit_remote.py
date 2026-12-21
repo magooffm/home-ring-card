@@ -11,6 +11,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import floor_registry as fr
+from homeassistant.helpers import issue_registry as ir
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -253,3 +254,37 @@ async def test_takes_over_home_ring(hass: HomeAssistant, frontend_stub, knob) ->
     assert await hass.config_entries.async_setup(e.entry_id)
     assert e.runtime_data.layout == {"f": [{"n": "G", "r": []}], "o": "sensor.outside"}
     assert e.runtime_data.scenes == {"sc0123abcd0": "t"}
+
+
+async def test_firmware_notice(hass: HomeAssistant, entry) -> None:
+    """A repair notice while the knob runs older firmware than the integration came with; gone once updated."""
+    esp = MockConfigEntry(domain="esphome", data={"device_name": "orbit-remote"})
+    esp.add_to_hass(hass)
+    devs = dr.async_get(hass)
+    issue = ("orbit_remote", f"old_firmware_{entry.entry_id}")
+    issues = ir.async_get(hass)
+    # 2.0.0 had no project: ESPHome reports only its own version
+    dev = devs.async_get_or_create(config_entry_id=esp.entry_id, identifiers={("esphome", "11:22")}, name="Orbit Remote",
+                                   manufacturer="Espressif", sw_version="2026.12.1 (Dec 20 2026, 10:00:00)")
+    await hass.async_block_till_done()
+    found = issues.async_get_issue(*issue)
+    assert found and found.translation_placeholders["installed"] == "from before 2.1.0"
+    assert entry.runtime_data.state()["firmware"] is None
+    devs.async_update_device(dev.id, manufacturer="Waveshare", sw_version="2.0.9 (ESPHome 2026.12.1)")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(*issue).translation_placeholders["installed"] == "2.0.9"
+    devs.async_update_device(dev.id, sw_version="2.1.0 (ESPHome 2027.1.0)")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(*issue) is None
+    assert entry.runtime_data.state()["firmware"] == "2.1.0"
+    # also checked when the knob asks for its rooms
+    devs.async_update_device(dev.id, sw_version="1.0.0 (ESPHome 2026.12.1)")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(*issue)
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert issues.async_get_issue(*issue) is None
+
+
+async def test_no_notice_without_a_knob(hass: HomeAssistant, entry) -> None:
+    """No knob device found (yet): nothing to say."""
+    assert ir.async_get(hass).async_get_issue("orbit_remote", f"old_firmware_{entry.entry_id}") is None

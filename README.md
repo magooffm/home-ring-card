@@ -68,6 +68,14 @@ Changes save by themselves a moment after you make them. The knob takes them at 
 
 Each version is a GitHub release, so HACS offers it as an update.
 
+### Updates
+
+The integration and the knob's firmware come out together, with one version number. The firmware's own version goes up only when the firmware changes.
+
+- **The integration:** HACS offers each release as an update. Install it and restart Home Assistant.
+- **The knob's firmware:** when the integration comes with newer firmware than the knob runs, Home Assistant shows a repair notice (Settings → Repairs), and the editor shows it under Settings → The knob. Turn on **Never sleep**, click **Install** on the knob in ESPHome Builder, then turn Never sleep off again. The notice goes away by itself.
+- **ESPHome itself:** when ESPHome Builder updates, Home Assistant offers a firmware update for the knob; installing it rebuilds the same firmware with the new ESPHome. Each week the firmware is also built with the newest ESPHome and its beta, so a change in ESPHome that breaks the knob is found and fixed here first. The firmware needs ESPHome 2026.12 or newer, and says so if yours is older.
+
 ### By hand
 
 Copy `custom_components/orbit_remote` into your Home Assistant's `config/custom_components/` and restart Home Assistant.

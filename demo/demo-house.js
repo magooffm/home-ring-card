@@ -158,7 +158,7 @@
   ]);
   // the Orbit Remote integration's copy of the knob, as its websocket gives it to the card
   const knob = { entry_id: 'demo', node: 'orbit_remote', title: 'Orbit Remote', device_id: 'dev_knob', layout: null,
-    scenes: knobScenes, pending_clear: [], stay_awake: false };
+    scenes: knobScenes, pending_clear: [], stay_awake: false, firmware: '2.1.0', firmware_latest: '2.1.0' };
 
   const SCENES = {
     'scene.evening': { 'light.living_room_ceiling': ['on', 40], 'light.living_room_floor_lamp': ['on', 60], 'light.kitchen_downlights': ['off'], 'light.office_desk_lamp': ['off'] },

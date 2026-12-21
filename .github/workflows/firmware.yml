@@ -1,0 +1,54 @@
+name: Firmware
+
+# Builds the knob's firmware the way ESPHome Builder does (the device file plus this repository's package), with
+# the newest ESPHome, so a release of ESPHome that breaks the knob shows up here rather than on the knob.
+# The beta shows what is coming next; it may fail without failing the run.
+
+on:
+  push:
+    paths: ["knob/esphome/**", ".github/workflows/firmware.yml"]
+  pull_request:
+    paths: ["knob/esphome/**", ".github/workflows/firmware.yml"]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        esphome: [stable, beta]
+    continue-on-error: ${{ matrix.esphome == 'beta' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: ESPHome (${{ matrix.esphome }})
+        run: |
+          if [ "${{ matrix.esphome }}" = beta ]; then pip install --pre esphome; else pip install esphome; fi
+          echo "ESPHOME_VERSION=$(esphome version | awk '{print $NF}')" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ env.ESPHOME_VERSION }}
+      - name: The device file, with this folder's package and made-up secrets
+        working-directory: knob/esphome
+        run: |
+          sed -e '/^packages:/,$d' orbit-remote-device.yaml > orbit-remote-ci.yaml
+          printf 'packages:\n  orbit_remote: !include orbit-remote.yaml\n' >> orbit-remote-ci.yaml
+          {
+            echo 'wifi_ssid: "ci"'
+            echo 'wifi_password: "ci-password"'
+            echo "knob_api_key: \"$(openssl rand -base64 32)\""
+            echo 'knob_ip: 192.168.0.250'
+            echo 'knob_gateway: 192.168.0.1'
+            echo 'knob_dns: 192.168.0.1'
+          } > secrets.yaml
+      - name: Build
+        working-directory: knob/esphome
+        run: esphome compile orbit-remote-ci.yaml

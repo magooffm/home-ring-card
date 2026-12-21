@@ -2,6 +2,9 @@
 #
 # Waveshare ESP32-S3-Knob-Touch-LCD-1.8 as an Orbit Remote: turn to choose, tap to open, tap the centre to go back.
 # The rooms come from Home Assistant's Orbit Remote integration (custom_components/orbit_remote). See README.md.
+#
+# This file holds no secrets: Wi-Fi, the API key and updates over Wi-Fi are set in your own device file
+# (orbit-remote-device.yaml), which pulls this one in as a package.
 
 substitutions:
   name: orbit-remote
@@ -12,6 +15,15 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  # the screen's built-in model came in 2026.12: older ESPHome stops here with a clear message
+  min_version: 2026.12.0
+  # the firmware's own version, shown in Home Assistant; the integration compares it with the firmware it
+  # was released with and asks for a reinstall when the knob's is older. Raised only when the firmware changes.
+  # The name is "maker.model" as Home Assistant shows them: the board's real name, without its "1.8",
+  # because ESPHome allows only the one dot.
+  project:
+    name: Waveshare.ESP32-S3-Knob-Touch-LCD
+    version: "2.1.0"
   includes:
     - rooms_store.h
   on_boot:
@@ -60,8 +72,6 @@ logger:
 json:
 
 api:
-  encryption:
-    key: !secret knob_api_key
   on_client_connected:
     # ask for the rooms; Home Assistant answers with set_rooms
     - script.execute: ask_rooms
@@ -111,23 +121,6 @@ api:
               ESP_LOGI("rooms", "%s", rooms_store::save(rooms) ? "Saved to flash" : "Could not save to flash");
               id(rooms_text) = rooms;
             }
-
-ota:
-  - platform: esphome
-    encryption:
-      key: !secret knob_api_key
-
-wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
-  # remembers the access point, so a wake skips the scan
-  fast_connect: true
-  # a fixed address skips asking the router (DHCP), which can take seconds on every wake
-  manual_ip:
-    static_ip: !secret knob_ip
-    gateway: !secret knob_gateway
-    subnet: 255.255.255.0
-    dns1: !secret knob_dns
 
 globals:
   - id: stay_awake        # set in the Orbit Remote editor: while on, the knob only dims (for updates)

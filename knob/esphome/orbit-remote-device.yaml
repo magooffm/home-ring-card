@@ -1,12 +1,10 @@
-# Orbit Remote: your knob's file for the ESPHome dashboard
+# Orbit Remote: your knob's file for ESPHome Builder
 #
-# Create a new device in the ESPHome dashboard and replace its YAML with this file. The firmware itself comes
-# from GitHub (orbit-remote.yaml in this folder), so this file only holds what is yours. Your secrets.yaml needs:
-# wifi_ssid, wifi_password, knob_api_key (32 bytes, base64), and the knob's fixed address as knob_ip,
-# knob_gateway and knob_dns.
+# In ESPHome Builder: New device, Skip, name it orbit-remote, then replace its YAML with this file.
+# Everything that is yours is in here; the firmware itself comes from GitHub (the package at the bottom).
 #
-# To update the knob: Install again. ESPHome fetches the firmware at most once a day (refresh); it matches the
-# Orbit Remote integration of the same version.
+# Values can be written straight in, or kept in Builder's Secrets (top right) as !secret <name>.
+# To update the knob: switch on Never sleep in the Orbit Remote editor, then Install (Wirelessly).
 
 substitutions:
   name: orbit-remote
@@ -14,9 +12,36 @@ substitutions:
   ha_name: orbit_remote
   friendly_name: Orbit Remote
 
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # remembers the access point, so a wake skips the scan
+  fast_connect: true
+  # a fixed address: the knob is usable well within a second after waking, because it skips asking the
+  # router for one (DHCP can take seconds). Pick a free address outside your router's DHCP range.
+  # Leave this block out to use DHCP.
+  manual_ip:
+    static_ip: !secret knob_ip         # e.g. 192.168.1.60
+    gateway: !secret knob_gateway      # your router, e.g. 192.168.1.1
+    subnet: 255.255.255.0
+    dns1: !secret knob_dns             # usually the router too
+
+# a 32-byte base64 key, e.g. the one Builder put in this device's YAML when you created it, or
+# from https://esphome.io/components/api#configuration-variables. Home Assistant asks for it once.
+api:
+  encryption:
+    key: !secret knob_api_key
+
+# updates over Wi-Fi, protected by the same key
+ota:
+  - platform: esphome
+    encryption:
+      key: !secret knob_api_key
+
 packages:
   orbit_remote:
     url: https://github.com/magooffm/orbit-remote
     ref: main
     files: [knob/esphome/orbit-remote.yaml]
+    # ESPHome fetches the firmware at most once a day; it matches the Orbit Remote integration of the same version
     refresh: 1d

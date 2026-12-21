@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the tag matches the integration's and the card's version
+      - name: Check the tag matches the integration's and the card's version, and the firmware's
         run: |
           m=$(python3 -c "import json; print(json.load(open('custom_components/orbit_remote/manifest.json'))['version'])")
           c=$(grep -oP "ORBIT_VERSION = '\K[^']+" custom_components/orbit_remote/frontend/orbit-remote-panel.js)
@@ -26,6 +26,13 @@ jobs:
               exit 1
             fi
           done
+          # the knob firmware the integration expects must be the one in the package
+          f=$(grep -oP '^FIRMWARE = "\K[^"]+' custom_components/orbit_remote/const.py)
+          p=$(grep -oP '^    version: "\K[^"]+' knob/esphome/orbit-remote.yaml)
+          if [ "$f" != "$p" ]; then
+            echo "const.py expects knob firmware $f, but knob/esphome/orbit-remote.yaml is $p"
+            exit 1
+          fi
 
       - name: Create the release
         env:

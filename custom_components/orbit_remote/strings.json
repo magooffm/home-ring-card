@@ -27,5 +27,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "old_firmware": {
+      "title": "Install the new firmware on {knob}",
+      "description": "{knob} runs Orbit Remote firmware {installed}; this version of the integration comes with {firmware}. In ESPHome Builder, open the knob's device and click **Install** (wirelessly). Turn on **Never sleep** in the Orbit Remote editor first, so the knob is awake for it, and off again afterwards.\n\nThis notice goes away by itself once the knob runs the new firmware."
+    }
   }
 }

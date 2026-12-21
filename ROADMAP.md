@@ -47,6 +47,12 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
   - The knob's firmware can be used as an ESPHome package straight from the repository.
   - Tests against Home Assistant's own test framework, run in the GitHub workflow with hassfest and the HACS check.
 
+## Done in 2.1.0
+
+- The knob's device file holds everything that is yours (Wi-Fi, fixed address, API key) in plain ESPHome sections; the firmware from GitHub holds none of it.
+- The firmware reports its version; Home Assistant shows a repair notice, and the editor a hint, while the knob runs older firmware than the integration came with.
+- The firmware needs ESPHome 2026.12 or newer and says so; it is built with the newest ESPHome and its beta on every change and every week.
+
 ## Ideas
 
 ### Editor

@@ -20,15 +20,15 @@ Pins come from [KrX3D/WaveShare-Knob-Esp32S3](https://github.com/KrX3D/WaveShare
 ## Set up
 
 1. **Install the Orbit Remote integration** in Home Assistant first (see the [main README](../../README.md#install)), so the knob has someone to ask for its rooms. You add the knob to it in step 6.
-2. **In the ESPHome dashboard**, create a new device and replace its YAML with [orbit-remote-device.yaml](orbit-remote-device.yaml). It pulls the firmware from this repository. Add these to your secrets: `wifi_ssid`, `wifi_password`, `knob_api_key` (a 32-byte base64 key, which also encrypts updates over Wi-Fi), and the knob's fixed address as `knob_ip`, `knob_gateway` and `knob_dns`.
-3. **For the fixed IP**, use an address your router won't hand out to anything else. Waking from deep sleep is quick only with one: asking the router for an address took seconds.
+2. **In ESPHome Builder**, create a new device (New device, Skip, name it `orbit-remote`) and replace its YAML with [orbit-remote-device.yaml](orbit-remote-device.yaml). Everything that is yours is in that file: Wi-Fi, the knob's fixed address and the API key (which also protects updates over Wi-Fi). Write the values straight in, or keep them in Builder's Secrets under the names the file uses. The firmware itself comes from this repository as a package, and holds no settings of yours.
+3. **For the fixed IP**, use an address your router won't hand out to anything else. Waking from deep sleep is quick only with one: asking the router for an address took seconds. Leave the `manual_ip` block out to use DHCP instead.
 4. **First flash over USB-C.** Hold BOOT while plugging in. If the computer doesn't see the board, turn the USB-C plug over: the plug's orientation decides which of the two chips it reaches.
 5. **Adopt the knob in Home Assistant.** On the ESPHome device in Home Assistant, open **Configure** and turn on **Allow the device to perform Home Assistant actions**. Without it the knob can't switch your lights or ask for its rooms.
 6. **Add the knob to the integration:** Settings → Devices & services → Add integration → **Orbit Remote**, and pick the knob (turn it first, so it is awake). From then on it gets its rooms each time it wakes. **Never sleep** in the editor's Settings keeps it awake, so you can update it over Wi-Fi.
 
-Later updates: turn on Never sleep (the knob takes it when it next wakes, so turn it once), then **Install** in the ESPHome dashboard. Turn Never sleep off afterwards.
+Later updates: turn on Never sleep (the knob takes it when it next wakes, so turn it once), then **Install** in ESPHome Builder. Turn Never sleep off afterwards. Home Assistant tells you when to: a repair notice appears when the Orbit Remote integration comes with newer firmware than the knob runs (it reads the knob's version, which the device page shows as "Firmware: 2.1.0 (ESPHome …)", by Waveshare, ESP32-S3-Knob-Touch-LCD). See [Updates](../../README.md#updates).
 
-**Building from this folder** (to change the firmware): [orbit-remote.yaml](orbit-remote.yaml) is the whole configuration, with [components/orbit_remote](components/orbit_remote) and the secrets next to it. `esphome run orbit-remote.yaml`.
+**Building from this folder** (to change the firmware): [orbit-remote.yaml](orbit-remote.yaml) is the firmware, with [components/orbit_remote](components/orbit_remote). Copy [orbit-remote-device.yaml](orbit-remote-device.yaml) to `orbit-remote-local.yaml` (gitignored), replace its package with `orbit_remote: !include orbit-remote.yaml`, keep a `secrets.yaml` next to it, and `esphome run orbit-remote-local.yaml`.
 
 **A knob that was called Home Ring before:** flashing it under the new name keeps its rooms and scenes. Home Assistant keeps its old entity ids (`home_ring_knob_…`); the integration finds the knob anyway. To rename them, rename the device in Home Assistant and let it rename the entities too.
 

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
+from awesomeversion import AwesomeVersion
 import voluptuous as vol
 
 from homeassistant.components import frontend, panel_custom
@@ -22,12 +24,15 @@ from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from . import websocket
 from .const import (
+    FIRMWARE,
+    ISSUE_FIRMWARE,
     ACTION_CLEAR_SCENE,
     ACTION_SET_ROOMS,
     ACTION_SET_SCENES,
@@ -63,6 +68,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         node = str(call.data.get("knob") or "").replace("-", "_")
         for remote in _remotes(hass):
             if not node or remote.node == node:
+                remote.check_firmware()
                 hass.async_create_task(remote.async_send(scenes=True))
 
     hass.services.async_register(
@@ -95,6 +101,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbitConfigEntry) -> boo
     ents = er.async_get(hass)
     for e in er.async_entries_for_config_entry(ents, entry.entry_id):
         ents.async_remove(e.entity_id)
+    # ESPHome updates the knob's device each time it connects, with the firmware's version
+    remote.check_firmware()
+
+    @callback
+    def device_changed(event: Event) -> None:
+        if event.data.get("device_id") == remote.device_id:
+            remote.check_firmware()
+
+    entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, device_changed))
     if PANEL_URL not in hass.data.get(frontend.DATA_PANELS, {}):
         await panel_custom.async_register_panel(
             hass,
@@ -112,6 +127,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbitConfigEntry) -> boo
 async def async_unload_entry(hass: HomeAssistant, entry: OrbitConfigEntry) -> bool:
     """Unload a knob; what waits to be saved is saved first. The last one takes the editor along."""
     await entry.runtime_data.async_flush()
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_FIRMWARE.format(entry.entry_id))
     if not [e for e in hass.config_entries.async_loaded_entries(DOMAIN) if e.entry_id != entry.entry_id]:
         frontend.async_remove_panel(hass, PANEL_URL, warn_if_unknown=False)
     return True
@@ -199,6 +215,42 @@ class OrbitRemote:
         did = self.device_id
         return dr.async_get(self.hass).async_get(did) if did else None
 
+    def firmware(self) -> str | None:
+        """The Orbit Remote firmware the knob runs, as ESPHome reports it ("2.1.0 (ESPHome 2026.12.1)").
+        None before 2.1.0, which did not report one."""
+        dev = self.device()
+        # with a project version, ESPHome writes "<version> (ESPHome <its version>)"; without, its own version only
+        m = re.match(r"(\S+) \(ESPHome ", (dev.sw_version or "") if dev else "")
+        return m.group(1) if m else None
+
+    @callback
+    def check_firmware(self) -> None:
+        """A repair notice while the knob's firmware is older than this release's."""
+        issue = ISSUE_FIRMWARE.format(self.entry.entry_id)
+        dev = self.device()
+        have = self.firmware()
+        try:
+            current = dev is None or (have is not None and AwesomeVersion(have) >= AwesomeVersion(FIRMWARE))
+        except Exception:  # noqa: BLE001 - a version we cannot read counts as old
+            current = False
+        if current:
+            ir.async_delete_issue(self.hass, DOMAIN, issue)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="old_firmware",
+            translation_placeholders={
+                "knob": dev.name_by_user or dev.name or self.entry.title,
+                "installed": have or "from before 2.1.0",
+                "firmware": FIRMWARE,
+            },
+        )
+
     def state(self) -> dict[str, Any]:
         """What the card needs."""
         return {
@@ -210,6 +262,8 @@ class OrbitRemote:
             "scenes": self.scenes,
             "pending_clear": self.pending_clear,
             "stay_awake": self.stay_awake,
+            "firmware": self.firmware(),
+            "firmware_latest": FIRMWARE,
         }
 
     async def _call(self, action: str, data: dict[str, Any]) -> bool:

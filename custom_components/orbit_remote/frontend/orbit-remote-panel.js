@@ -10,7 +10,7 @@
  *
  * Icons: Material Design Icons (Pictogrammers, Apache License 2.0), the glyphs the knob's firmware uses.
  */
-const ORBIT_VERSION = '2.0.0';
+const ORBIT_VERSION = '2.1.0';
 
 const ICON = {
   light: 'M12 2.02Q10.08 2.02 8.48 2.95Q6.89 3.89 5.95 5.48Q5.02 7.08 5.02 9Q5.02 10.73 5.81 12.26Q6.61 13.78 8.02 14.72V17.02Q8.02 17.44 8.3 17.72Q8.58 18 9 18H15Q15.42 18 15.7 17.72Q15.98 17.44 15.98 17.02V14.72Q17.39 13.78 18.19 12.26Q18.98 10.73 18.98 9Q18.98 7.08 18.05 5.48Q17.11 3.89 15.52 2.95Q13.92 2.02 12 2.02ZM9 21Q9 21.42 9.28 21.7Q9.56 21.98 9.98 21.98H14.02Q14.44 21.98 14.72 21.7Q15 21.42 15 21V20.02H9Z',
@@ -1036,6 +1036,7 @@ class OrbitRemotePanel extends HTMLElement {
       awake: awakeE ? h.states[awakeE].state === 'on' : up(bs),
       node: kn, stay: this._data ? !!D.stay_awake : null,
       canTry: svc('try_vibration'), canClear: !!this._data, pending: D.pending_clear || [],
+      fw: D.firmware || null, fwLatest: D.firmware_latest || null,
     };
   }
   _renderStatus(k) {
@@ -1083,6 +1084,12 @@ class OrbitRemotePanel extends HTMLElement {
       }
       if (spec.g === 'Screen' && /sleep_after/.test(e) && k.stay != null)
         o += `<div class="set live"><label>Never sleep</label><input type="checkbox" data-stay${k.stay ? ' checked' : ''}><span></span><div class="hint">For updates: while on, the knob only dims.${k.awake ? '' : ' The knob takes it when it next wakes.'}</div></div>`;
+    }
+    if (k.found && k.fwLatest) {
+      const v = x => String(x).split('.').map(n => parseInt(n, 10) || 0), a = v(k.fw || '0'), b = v(k.fwLatest);
+      const old = !k.fw || a[0] < b[0] || (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && a[2] < b[2])));
+      o += `<div class="set"><label>Firmware</label><span>${k.fw ? esc(k.fw) : 'from before 2.1.0'}${old ? '' : ', up to date'}</span></div>`;
+      if (old) o += `<div class="note">${esc(k.fwLatest)} is out: turn on Never sleep, then install the knob again in ESPHome Builder.</div>`;
     }
     if (k.found && !k.nums.length) o += '<div class="note">This knob has none of the settings yet: flash it with the current firmware.</div>';
     o += '</div>';
