@@ -41,6 +41,7 @@ Orbit Remote adds its editor to Home Assistant's sidebar: a working copy of the 
 *A made-up demo house. Try it in your browser: open [demo/index.html](demo/index.html).*
 
 - **The knob, on screen.** It draws the knob as the knob does, from your live states. Turn it with the mouse wheel or the arrow keys, click a slice to open it, click the centre to go back, drag sideways (or ← →) for the pages. Turning on a value page only previews: nothing is sent to your lights, and the value goes back after three seconds.
+- **Live.** Switch it on under the knob and the copy acts for real, like the knob: a value is sent once you stop turning, the buttons switch, and Restore applies a saved scene. Off each time you open the editor. Saving a scene stays on the knob, whose flash holds them.
 - **Layout.** Everything on the knob, by floor and room:
   - **Rename** a floor, room or thing by clicking its name. If the knob would cut a name off, a hint shows how it would look.
   - **Reorder** by dragging the ⠿ grip: things within a room or into another, rooms within a floor or onto another, floors among themselves.

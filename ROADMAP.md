@@ -35,9 +35,10 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 
 - The card is now only the knob's editor, rebuilt around it; the old dashboard card stays in 1.7.3.
   - A working copy of the knob, drawn as the knob draws it, from live states; turning only previews.
-  - Layout: rename (with a hint when the knob would cut a name), drag to reorder, rooms and floors of your own, things added from a list by their Home Assistant room, undo. Saved in a Home Assistant sensor the knob's rooms script reads.
+  - Layout: rename (with a hint when the knob would cut a name), drag to reorder, rooms and floors of your own, things added from a list by their Home Assistant room, undo. Kept by the integration in Home Assistant's storage.
   - Settings: the outside temperature sensor, and the knob's own settings (step, send delay, dim and sleep times, vibrations with a try button, never sleep).
   - Scenes: the knob's saved scenes, with their colours and dates; clear a slot.
+  - Live: a switch that makes the copy act for real, as the knob does (values once it rests, buttons, scene restore).
   - The knob's status (awake, battery) and Send now.
 - The knob: dim and sleep times as settings, an Awake sensor, and actions for the card (try a vibration, clear a scene).
 - Renamed to **Orbit Remote**, and packed as a Home Assistant integration (HACS type Integration) instead of a script and template sensors:
@@ -50,7 +51,6 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 
 ### Editor
 
-- **Live:** a switch (off by default) that makes the copy of the knob act for real: values are sent as the knob sends them, buttons switch, scenes restore.
 - **Looks:** a light look for the page around the knob; themes for the knob itself, chosen in the editor.
 - **Phone:** a layout for narrow screens, with touch turning.
 

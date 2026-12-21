@@ -227,6 +227,14 @@
       callService(domain, service, data) {
         data = data || {};
         if (domain === 'number' && service === 'set_value') set(data.entity_id, String(data.value));
+        if (domain === 'scene' && service === 'apply') {
+          for (const [e, st] of Object.entries(data.entities || {})) {
+            if (e.startsWith('cover.')) set(e, st.state, Object.assign({}, st.current_position != null ? { current_position: st.current_position } : {}, st.current_tilt_position != null ? { current_tilt_position: st.current_tilt_position } : {}));
+            else if (st.state === 'on') lightOn(e, Object.assign({ brightness_pct: Math.round((st.brightness || 255) / 2.55) }, st.hs_color ? { hs_color: st.hs_color } : {}, st.color_temp_kelvin ? { color_temp_kelvin: st.color_temp_kelvin } : {}));
+            else set(e, 'off', { brightness: null });
+          }
+          onChange(hass = Object.assign({}, hass)); return Promise.resolve();
+        }
         for (const eid of ids(data)) {
           const st = hass.states[eid]; if (!st) continue;
           if (domain === 'scene') {
@@ -247,6 +255,8 @@
           else if (service === 'volume_set') set(eid, st.state, { volume_level: data.volume_level });
           else if (service === 'set_percentage') set(eid, data.percentage ? 'on' : 'off', { percentage: data.percentage });
           else if (/^(open|close|stop)_cover$/.test(service)) set(eid, service === 'open_cover' ? 'open' : service === 'close_cover' ? 'closed' : st.state, { current_position: service === 'open_cover' ? 100 : service === 'close_cover' ? 0 : st.attributes.current_position });
+          else if (service === 'set_cover_tilt_position') set(eid, st.state, { current_tilt_position: data.tilt_position });
+          else if (/^media_(next|previous)_track$/.test(service)) set(eid, st.state, {});
           else if (service === 'set_cover_position') set(eid, data.position > 0 ? 'open' : 'closed', { current_position: data.position });
           else if (service.startsWith('alarm_arm_')) set(eid, 'armed_' + service.slice(10));
           else if (domain === 'lock') set(eid, service === 'lock' ? 'locked' : 'unlocked');
@@ -582,15 +592,67 @@ function createKnob(root, opts) {
     }
     const page = pageKind();
     if (page === 'scene') { K.sceneSel = clamp(K.sceneSel + steps, 0, 2); changed(); return; }
-    // the faster the knob turns, the more each step moves; on screen it only previews (Live comes later)
+    // the faster the knob turns, the more each step moves; it only previews, unless Live is on
     const mult = K.speed > 25 ? 4 : K.speed > 14 ? 3 : K.speed > 7 ? 2 : 1, it = openItem();
     const step = page === 'temp' ? 0.5 * (mult > 1 ? 2 : 1) : page === 'ct' ? 50 * mult : page === 'hue' ? 3 * mult : (opts.step || 2) * mult;
     const [lo, hi] = range(it, page), cur = K.adj != null && performance.now() < K.adjUntil ? K.adj : realValue(it, page);
     let v = cur + steps * step;
     v = page === 'hue' ? ((v % 360) + 360) % 360 : clamp(v, lo, hi);
     if (page === 'temp') v = Math.round(v * 2) / 2;
+    if (opts.live) {
+      // as the knob does: send once it rests, then keep showing the sent value while the house catches up
+      const delay = opts.sendDelay || 500;
+      K.adj = v; K.adjUntil = performance.now() + delay + 4000; K.pending = true; changed();
+      clearTimeout(K.sendT);
+      K.sendT = setTimeout(() => {
+        K.pending = false; K.adjUntil = performance.now() + 4000; sendValue(it, page, v); changed();
+        setTimeout(() => { dirty = true; kick(); }, 4020);
+      }, delay);
+      return;
+    }
     K.adj = v; K.adjUntil = performance.now() + HOLD_MS; changed();
     setTimeout(() => { dirty = true; kick(); }, HOLD_MS + 20);
+  }
+
+  /* ----- Live: acting on the house, as the knob would ----- */
+  function call(service, data) {
+    const [domain, name] = service.split('.');
+    return Promise.resolve(hass.callService(domain, name, data)).catch(e => { if (out.onError) out.onError(e); });
+  }
+  function sendValue(it, page, v) {
+    const e = { entity_id: it.e }, x = S(it);
+    if (page === 'bri') call(v <= 0 ? 'light.turn_off' : 'light.turn_on', v <= 0 ? e : Object.assign(e, { brightness_pct: Math.round(v) }));
+    else if (page === 'ct') call('light.turn_on', Object.assign(e, { color_temp_kelvin: Math.round(v) }));
+    else if (page === 'hue') call('light.turn_on', Object.assign(e, { hs_color: [Math.round(v), x.sat > 0 ? x.sat : 100] }));
+    else if (page === 'pos') call('cover.set_cover_position', Object.assign(e, { position: Math.round(v) }));
+    else if (page === 'tilt') call('cover.set_cover_tilt_position', Object.assign(e, { tilt_position: Math.round(v) }));
+    else if (page === 'vol') call('media_player.volume_set', Object.assign(e, { volume_level: Math.round(v) / 100 }));
+    else if (page === 'temp') call('climate.set_temperature', Object.assign(e, { temperature: v }));
+  }
+  // a saved scene, all at once with scene.apply (as the knob restores it)
+  function restoreScene(slot) {
+    const ents = {};
+    for (const l of slot.lights) {
+      if (l.mode === 3) {
+        const st = { state: l.on ? 'open' : 'closed' };
+        if (l.hue) st.current_position = l.bri;
+        if (l.ct >= 0) st.current_tilt_position = l.ct;
+        ents[l.entity] = st;
+      } else if (!l.on) ents[l.entity] = { state: 'off' };
+      else ents[l.entity] = Object.assign({ state: 'on', brightness: Math.round(l.bri * 2.55) },
+        l.mode === 2 ? { hs_color: [l.hue, l.sat] } : l.mode === 1 ? { color_temp_kelvin: l.ct } : {});
+    }
+    call('scene.apply', { entities: ents, transition: 1 });
+  }
+  function act(action) {
+    const it = openItem(); if (!it) return false;
+    const e = { entity_id: it.e };
+    const ACT = { power: 'light.toggle', up: 'cover.open_cover', stop: 'cover.stop_cover', down: 'cover.close_cover',
+      prev: 'media_player.media_previous_track', play: 'media_player.media_play_pause', pause: 'media_player.media_play_pause',
+      next: 'media_player.media_next_track' };
+    if (ACT[action]) { call(ACT[action], e); K.adj = null; changed(); return true; }
+    if (action === 'restore') { const sc = scenesOf(opts.scenes, it.e)[K.sceneSel]; if (sc) restoreScene(sc); return !!sc; }
+    return false;
   }
   function open(slot) {
     if (K.screen === 'home') {
@@ -599,7 +661,10 @@ function createKnob(root, opts) {
     } else {
       K.sel = slot; const it = slotItem(slot); if (!it) return;
       const x = S(it);
-      if (it.k === 'l' && !x.dimmable && !it.members.length) return;   // a light that only switches: a tap switches it
+      if (it.k === 'l' && !x.dimmable && !it.members.length) {         // a light that only switches: a tap switches it
+        if (opts.live) call('light.toggle', { entity_id: it.e }); else if (out.onButton) out.onButton('power');
+        return;
+      }
       K.slot = slot; K.page = firstPage(it); K.screen = 'adjust';
     }
     K.adj = null; K.sceneSel = 0; changed();
@@ -624,7 +689,8 @@ function createKnob(root, opts) {
       if (g.members.length === 1) { K.slot = 0; K.page = firstPage(openItem()); K.screen = 'adjust'; } else K.screen = 'room';
       changed(); return;
     }
-    if (out.onButton) out.onButton(action);                    // the others act on the house: only once Live is on
+    if (opts.live && action !== 'save' && act(action)) return;   // the others act on the house: only with Live on
+    if (out.onButton) out.onButton(action);
   }
   // jump to a room or a thing (from the outline)
   function goTo(roomIdx, item, page) {
@@ -741,6 +807,7 @@ function createKnob(root, opts) {
   function drawAdjust() {
     const it = openItem(), x = S(it), page = pageKind(), ps = pages(it), kc = KIND_COLOUR[it.k];
     const held = K.adj != null && performance.now() < K.adjUntil, v = held ? K.adj : realValue(it, page);
+    const dim = held && (!opts.live || K.pending);            // a preview, or (Live) a value still waiting to be sent
     const [lo, hi] = range(it, page), frac = hi > lo ? clamp((v - lo) / (hi - lo), 0, 1) : 0;
     let h = '';
     const scene = page === 'scene', coloured = page === 'ct' || page === 'hue', heat = it.k === 'h';
@@ -750,10 +817,10 @@ function createKnob(root, opts) {
     if (!scene) {
       if (!coloured) {
         h += `<path d="${arcD(-135, 135)}" stroke="${hex(C.TRACK)}" stroke-width="16" stroke-linecap="round" fill="none"/>`;
-        if (frac > 0.002) h += `<path d="${arcD(-135, -135 + 270 * frac)}" stroke="${hex(held ? mixc(kc, C.BG, 0.45) : kc)}" stroke-width="16" stroke-linecap="round" fill="none"/>`;
+        if (frac > 0.002) h += `<path d="${arcD(-135, -135 + 270 * frac)}" stroke="${hex(dim ? mixc(kc, C.BG, 0.45) : kc)}" stroke-width="16" stroke-linecap="round" fill="none"/>`;
       }
       const ka = -135 + 270 * frac;
-      h += circle(px(ka, 150).toFixed(2), py(ka, 150).toFixed(2), 11, C.TEXT, held ? C.DIM : C.BG, 3);
+      h += circle(px(ka, 150).toFixed(2), py(ka, 150).toFixed(2), 11, C.TEXT, dim ? C.DIM : C.BG, 3);
     }
     let tc = 0;
     if (heat && isFinite(x.cur)) {
@@ -993,6 +1060,15 @@ const STYLE = `
 #knob{width:100%;height:100%;display:block;border-radius:50%;outline:none;cursor:default;touch-action:none;user-select:none;}
 #knob:focus-visible{box-shadow:0 0 0 2px rgba(255,183,56,.35);}
 .help{color:var(--muted);font-size:12.5px;text-align:center;max-width:420px;}
+.live{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;color:var(--muted);}
+.live input{position:absolute;opacity:0;width:0;height:0;}
+.live .sw{width:34px;height:20px;border-radius:999px;background:#2a3542;position:relative;flex:none;transition:background .15s;}
+.live .sw::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#8a97a6;transition:transform .15s,background .15s;}
+.live input:checked + .sw{background:rgba(255,182,56,.35);}
+.live input:checked + .sw::after{transform:translateX(14px);background:var(--accent);}
+.live input:focus-visible + .sw{box-shadow:0 0 0 2px var(--accent);}
+.live b{color:var(--text);font-weight:700;}
+.case.on{box-shadow:0 12px 40px rgba(0,0,0,.5),0 0 0 2px rgba(255,182,56,.55),0 0 28px rgba(255,182,56,.25),inset 0 1px 1px rgba(255,255,255,.08);}
 .help kbd{font:inherit;border:1px solid var(--line);border-radius:5px;padding:0 5px;}
 .side{display:flex;flex-direction:column;gap:14px;min-width:0;}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;}
@@ -1071,6 +1147,7 @@ input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;justify-s
 const HTML = `<div class="page"><div class="top"><ha-menu-button id="menu"></ha-menu-button><h1>Orbit Remote</h1><span class="src" id="src"></span>
 <span class="knobst"><span class="status" id="status"></span><span id="knobst"></span><button id="sendnow" title="Ask the rooms script to send the layout to the knob now">Send now</button></span></div>
 <div class="main"><div class="sim"><div class="case"><svg id="knob" viewBox="0 0 360 360" tabindex="0" role="application" aria-label="The knob"></svg></div>
+<label class="live"><input type="checkbox" id="live"><span class="sw"></span><b>Live</b><span id="livehint">Off: turning only previews, nothing is switched</span></label>
 <div class="help">Turn: mouse wheel or <kbd>↑</kbd><kbd>↓</kbd> · Open: click a slice or <kbd>Enter</kbd> · Back: click the centre or <kbd>Esc</kbd> · Pages: drag sideways or <kbd>←</kbd><kbd>→</kbd></div></div>
 <div class="side">
 <div class="tabs" role="tablist"><button data-tab="layout" class="on" role="tab">Layout</button><button data-tab="settings" role="tab">Settings</button><button data-tab="scenes" role="tab">Scenes</button></div>
@@ -1124,6 +1201,16 @@ class OrbitRemotePanel extends HTMLElement {
     this._subscribe();
     this._knob = createKnob(sr, this._opts);
     this._knob.onChange = () => this._mark();
+    // Live: the copy acts on the house as the knob would; off each time the editor opens
+    this._knob.onButton = a => this._status(a === 'save' ? 'Save scenes on the knob itself: they live in its flash'
+      : 'Turn on Live (under the knob) to switch things from here');
+    this._knob.onError = e => this._status('Home Assistant refused it (' + (e && e.message || e) + ')', true);
+    sr.getElementById('live').onchange = e => {
+      this._opts.live = e.target.checked;
+      sr.querySelector('.case').classList.toggle('on', this._opts.live);
+      sr.getElementById('livehint').textContent = this._opts.live ? 'On: the copy switches your home, like the knob' : 'Off: turning only previews, nothing is switched';
+      this._status(this._opts.live ? 'Live: turning and buttons act on your home' : 'Live is off');
+    };
     this._tab = 'layout';
     sr.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
       this._tab = b.dataset.tab;
@@ -1160,6 +1247,8 @@ class OrbitRemotePanel extends HTMLElement {
     this._opts.outside = this._L.o || (this._cfg || {}).outside || null;
     const stepEnt = k.nums.find(x => x.spec.g === 'Turning' && /step$/.test(x.e));
     this._opts.step = (stepEnt && num(h.states[stepEnt.e].state)) || (this._cfg || {}).step || 2;
+    const delayEnt = k.nums.find(x => /send_after/.test(x.e));
+    this._opts.sendDelay = (delayEnt && num(h.states[delayEnt.e].state)) || 500;
     if (k.battery) this._opts.battery = k.battery;
     this._model = this._knob.update(h, { source: this._source, floors: this._L.f });
     this._renderStatus(k);

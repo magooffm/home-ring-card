@@ -210,6 +210,14 @@
       callService(domain, service, data) {
         data = data || {};
         if (domain === 'number' && service === 'set_value') set(data.entity_id, String(data.value));
+        if (domain === 'scene' && service === 'apply') {
+          for (const [e, st] of Object.entries(data.entities || {})) {
+            if (e.startsWith('cover.')) set(e, st.state, Object.assign({}, st.current_position != null ? { current_position: st.current_position } : {}, st.current_tilt_position != null ? { current_tilt_position: st.current_tilt_position } : {}));
+            else if (st.state === 'on') lightOn(e, Object.assign({ brightness_pct: Math.round((st.brightness || 255) / 2.55) }, st.hs_color ? { hs_color: st.hs_color } : {}, st.color_temp_kelvin ? { color_temp_kelvin: st.color_temp_kelvin } : {}));
+            else set(e, 'off', { brightness: null });
+          }
+          onChange(hass = Object.assign({}, hass)); return Promise.resolve();
+        }
         for (const eid of ids(data)) {
           const st = hass.states[eid]; if (!st) continue;
           if (domain === 'scene') {
@@ -230,6 +238,8 @@
           else if (service === 'volume_set') set(eid, st.state, { volume_level: data.volume_level });
           else if (service === 'set_percentage') set(eid, data.percentage ? 'on' : 'off', { percentage: data.percentage });
           else if (/^(open|close|stop)_cover$/.test(service)) set(eid, service === 'open_cover' ? 'open' : service === 'close_cover' ? 'closed' : st.state, { current_position: service === 'open_cover' ? 100 : service === 'close_cover' ? 0 : st.attributes.current_position });
+          else if (service === 'set_cover_tilt_position') set(eid, st.state, { current_tilt_position: data.tilt_position });
+          else if (/^media_(next|previous)_track$/.test(service)) set(eid, st.state, {});
           else if (service === 'set_cover_position') set(eid, data.position > 0 ? 'open' : 'closed', { current_position: data.position });
           else if (service.startsWith('alarm_arm_')) set(eid, 'armed_' + service.slice(10));
           else if (domain === 'lock') set(eid, service === 'lock' ? 'locked' : 'unlocked');
