@@ -1,34 +1,40 @@
-# Home Ring knob: hardware test build
+# Orbit Remote: the knob's firmware
 
-The first step of running Home Ring on the Waveshare **ESP32-S3-Knob-Touch-LCD-1.8**. This build is not the ring yet. It checks that ESPHome drives the screen, touch, knob and vibration motor. It also measures how fast the knob is usable after waking from deep sleep on battery, which decides whether the ring stays on ESPHome.
+The firmware for the Waveshare **ESP32-S3-Knob-Touch-LCD-1.8**, a round 360 × 360 touch screen in a knob with a vibration motor and a battery. It runs on ESPHome and gets everything it shows from Home Assistant's Orbit Remote integration.
 
-Pins come from [KrX3D/WaveShare-Knob-Esp32S3](https://github.com/KrX3D/WaveShare-Knob-Esp32S3). Two components are not part of ESPHome:
+- Turn to choose, tap a slice to open it, tap the centre to go back. Only the knob changes values; on a light, swipe left or right for Warm / cool and Colour.
+- What shows is what you set in the [Orbit Remote editor](../../README.md). A Home Assistant light group opens into its own lights from a button on its screen; a room with one thing opens it directly.
+- The home ring shows the floors and rooms, with dots for lights on (yellow), music playing (green) and heating on (orange).
+- Blinds whose slats tilt (raffstores) have a Tilt page, one swipe left of Position.
+- Lights, light groups and blinds have a Scenes page, one swipe right of Brightness (or Position): three slots kept on the knob. Save stores how the lights are now (a second tap replaces a saved slot), Restore sets them all at once with Home Assistant's `scene.apply`. The integration keeps a copy, so a knob whose flash was erased gets its scenes back when it connects.
+- The centre of the home ring shows the time, the date, the outside temperature (picked in the editor) and the knob's battery, red below 10 %.
+- Its settings are numbers in Home Assistant, also in the editor's Settings tab: percent per knob step, the wait before sending, when the screen dims and when the knob sleeps, and the three vibrations. The **Awake** sensor is on while the knob is awake.
+- The knob follows every thing in its list live, and sends a change once you stop turning.
+
+Two components are not part of ESPHome:
 - [components/knob_encoder](components/knob_encoder), ours. The knob pulls pin A low once per click clockwise and pin B once per click anticlockwise, which ESPHome's own rotary encoder can't read. It checks both pins every millisecond and counts a click after 3 ms low in a row, so no click is lost while the screen redraws, and the microsecond flickers each click causes on the other pin are ignored.
 - [RAR/esphome-drv2605](https://github.com/RAR/esphome-drv2605) for the vibration motor, pinned to a commit.
 
-Keep the `components` folder next to the YAML: the ESPHome dashboard needs it there too.
-
-**The ring itself** is [home-ring-knob.yaml](home-ring-knob.yaml), with [components/home_ring](components/home_ring). It uses the same hardware setup and secrets (without `knob_test_light`) and the room list script from step 6 below.
-- Turn to choose, tap a slice to open it, tap the centre to go back. Only the knob changes values; on a light, swipe left or right for Warm / cool and Colour.
-- What shows: put the label **Home Ring** on the things you want. With no label anywhere, everything shows. A Home Assistant light group opens into its own lights from a button on its screen.
-- Each room slice shows its name and dots for lights on (yellow), music playing (green) and heating on (orange).
-- Blinds whose slats tilt (raffstores) have a Tilt page, one swipe left of Position.
-- Lights, light groups and blinds have a Scenes page, one swipe right of Brightness (or Position): three slots kept on the knob. Save stores how the lights are now (a second tap replaces a saved slot), Restore sets them all at once with Home Assistant's `scene.apply`. With the scenes sensor (setup step 7) Home Assistant keeps a copy, and a knob whose flash was erased gets its scenes back when it connects.
-- The centre of the home ring shows the time, the date, the outside temperature (set `outside` in the script) and the knob's battery, red below 10 %.
-- The `test_turn` action turns the ring as the knob would, for trying things out from Home Assistant.
-- The knob follows every thing in the list live. Home Assistant takes that list when it connects, so when the room list gains new things, the knob restarts once by itself.
-
-The screen uses ESPHome's built-in `JC3636W518V2` model, so it needs **ESPHome 2026.12 or newer**.
+Pins come from [KrX3D/WaveShare-Knob-Esp32S3](https://github.com/KrX3D/WaveShare-Knob-Esp32S3). The screen uses ESPHome's built-in `JC3636W518V2` model, so it needs **ESPHome 2026.12 or newer**.
 
 ## Set up
 
-1. **In Home Assistant**, create a toggle helper called `Home Ring Knob Stay Awake` (Settings → Devices & services → Helpers → Toggle). Its entity id is `input_boolean.home_ring_knob_stay_awake`. While it is on, the knob never sleeps, so you can update it over Wi-Fi.
-2. **In the ESPHome dashboard**, create a new device and paste in [home-ring-knob-test.yaml](home-ring-knob-test.yaml). Add these to your secrets: `wifi_ssid`, `wifi_password`, `knob_api_key` (a 32-byte base64 key, which also encrypts updates over Wi-Fi), the knob's fixed address as `knob_ip`, `knob_gateway` and `knob_dns`, and `knob_test_light`: one of your dimmable lights.
-3. **For the fixed IP**, use an address your router won't hand out to anything else.
+1. **Install the Orbit Remote integration** in Home Assistant first (see the [main README](../../README.md#install)), so the knob has someone to ask for its rooms. You add the knob to it in step 6.
+2. **In the ESPHome dashboard**, create a new device and replace its YAML with [orbit-remote-device.yaml](orbit-remote-device.yaml). It pulls the firmware from this repository. Add these to your secrets: `wifi_ssid`, `wifi_password`, `knob_api_key` (a 32-byte base64 key, which also encrypts updates over Wi-Fi), and the knob's fixed address as `knob_ip`, `knob_gateway` and `knob_dns`.
+3. **For the fixed IP**, use an address your router won't hand out to anything else. Waking from deep sleep is quick only with one: asking the router for an address took seconds.
 4. **First flash over USB-C.** Hold BOOT while plugging in. If the computer doesn't see the board, turn the USB-C plug over: the plug's orientation decides which of the two chips it reaches.
-5. **Adopt the knob in Home Assistant.** On the ESPHome device in Home Assistant, open **Configure** and turn on **Allow the device to perform Home Assistant actions**. Without it the knob can't switch the light.
-6. **Add the room list script.** In Home Assistant, go to Settings → Scripts → Add script → ⋮ → Edit in YAML, paste [home_ring_knob_rooms.yaml](../home-assistant/home_ring_knob_rooms.yaml) and save. Check that its entity id is `script.home_ring_knob_rooms`. The knob runs it each time it connects. The script sends back the floors and rooms with their lights, blinds, speakers and heating. The knob saves the list in flash, so after waking it has the rooms within about a second. The test screen shows a count above the level, such as "4 floors, 13 rooms, 108 things".
-7. **Add the scenes sensor (optional, recommended).** Paste [home_ring_knob_scenes.yaml](../home-assistant/home_ring_knob_scenes.yaml) into `configuration.yaml` (or a package) and restart Home Assistant. It keeps a copy of the knob's scenes, so they survive a full erase of the knob. If you already have a `template:` section, add the block under it.
+5. **Adopt the knob in Home Assistant.** On the ESPHome device in Home Assistant, open **Configure** and turn on **Allow the device to perform Home Assistant actions**. Without it the knob can't switch your lights or ask for its rooms.
+6. **Add the knob to the integration:** Settings → Devices & services → Add integration → **Orbit Remote**, and pick the knob (turn it first, so it is awake). From then on it gets its rooms each time it wakes. **Never sleep** in the editor's Settings keeps it awake, so you can update it over Wi-Fi.
+
+Later updates: turn on Never sleep (the knob takes it when it next wakes, so turn it once), then **Install** in the ESPHome dashboard. Turn Never sleep off afterwards.
+
+**Building from this folder** (to change the firmware): [orbit-remote.yaml](orbit-remote.yaml) is the whole configuration, with [components/orbit_remote](components/orbit_remote) and the secrets next to it. `esphome run orbit-remote.yaml`.
+
+**A knob that was called Home Ring before:** flashing it under the new name keeps its rooms and scenes. Home Assistant keeps its old entity ids (`home_ring_knob_…`); the integration finds the knob anyway. To rename them, rename the device in Home Assistant and let it rename the entities too.
+
+# The hardware test build
+
+[orbit-remote-test.yaml](orbit-remote-test.yaml) was the first step: it checked that ESPHome drives the screen, touch, knob and vibration motor, and measured how fast the knob is usable after waking from deep sleep on battery, which decided that it stays on ESPHome. It needs the same secrets plus `knob_test_light`, one of your dimmable lights.
 
 ## What to check
 

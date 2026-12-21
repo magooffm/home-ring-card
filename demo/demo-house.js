@@ -45,7 +45,7 @@
   media('media_player.living_room_tv', 'living_room', 'Living Room TV', 'playing', 'Evening News', 'Channel 4');
   bs('binary_sensor.living_room_motion', 'living_room', 'Living Room Motion', 'motion', true, 1);
   sw('switch.living_room_fire', 'living_room', 'Living Room Fire', false);
-  add('cover.living_room_blind', 'living_room', 'open', { friendly_name: 'Living Room Blind', current_position: 100 });
+  add('cover.living_room_blind', 'living_room', 'open', { friendly_name: 'Living Room Blind', current_position: 70, current_tilt_position: 45, supported_features: 255 });
   light('light.kitchen_downlights', 'kitchen', 'Kitchen Downlights', true, 100);
   light('light.kitchen_under_cabinet', 'kitchen', 'Kitchen Under Cabinet', false, 0);
   therm('climate.kitchen', 'kitchen', 'Kitchen', 19.2, 20, true);
@@ -131,8 +131,34 @@
     states['scene.' + id] = { entity_id: 'scene.' + id, state: ago(m), attributes: { friendly_name: name }, last_changed: ago(m), last_updated: ago(m) };
     entities['scene.' + id] = { entity_id: 'scene.' + id, area_id: null, device_id: null, hidden: false, entity_category: null };
   }
-  // the voice helper (optional feature)
-  states['input_text.home_ring_focus'] = { entity_id: 'input_text.home_ring_focus', state: '', attributes: {}, last_changed: ago(500), last_updated: ago(500) };
+
+  // the knob itself: its battery, whether it is awake, its settings, and the switch that keeps it awake
+  const T0 = Math.floor(Date.now() / 1000);
+  add('sensor.orbit_remote_battery', null, '85', { friendly_name: 'Orbit Remote Battery', unit_of_measurement: '%', device_class: 'battery' }, 5);
+  add('binary_sensor.orbit_remote_awake', null, 'on', { friendly_name: 'Orbit Remote Awake', device_class: 'connectivity' }, 2);
+  const knobNum = (id, name, v, min, max, step, unit) => add('number.orbit_remote_' + id, null, String(v), { friendly_name: 'Orbit Remote ' + name, min, max, step, mode: 'auto', unit_of_measurement: unit }, 900);
+  knobNum('send_after_the_knob_rests', 'Send after the knob rests', 500, 200, 2000, 50, 'ms');
+  knobNum('percent_per_knob_step', 'Percent per knob step', 2, 1, 10, 1);
+  knobNum('dim_the_screen_after', 'Dim the screen after', 20, 5, 300, 5, 's');
+  knobNum('sleep_after_dimming', 'Sleep after dimming', 40, 5, 600, 5, 's');
+  knobNum('vibration_for_a_knob_step', 'Vibration for a knob step', 24, 1, 123, 1);
+  knobNum('vibration_at_0_and_100', 'Vibration at 0 and 100 %', 1, 1, 123, 1);
+  knobNum('vibration_for_a_tap', 'Vibration for a tap', 4, 1, 123, 1);
+  onDevice('dev_knob', 'Orbit Remote', null, Object.keys(entities).filter(e => e.split('.')[1].startsWith('orbit_remote_')));
+  add('sensor.garden_temperature', 'garden', '7.1', { friendly_name: 'Garden Temperature', unit_of_measurement: '°C', device_class: 'temperature' });
+  // scenes saved on the knob, as the integration keeps them: "sc<FNV-1a of the entity><slot>"
+  const fnv = t => { let h = 2166136261 >>> 0; for (const b of new TextEncoder().encode(t)) h = Math.imul(h ^ b, 16777619) >>> 0; return h.toString(16).padStart(8, '0'); };
+  const slot = (e, n, at, lines) => ['sc' + fnv(e) + n, at + '\n' + lines.join('\n')];
+  const knobScenes = Object.fromEntries([
+    slot('light.living_room_floor_lamp', 0, T0 - 86400 * 12, ['light.living_room_floor_lamp|1|60|2|0|28|80']),
+    slot('light.living_room_floor_lamp', 1, T0 - 86400 * 3, ['light.living_room_floor_lamp|1|25|1|2400|0|0']),
+    slot('light.kitchen_downlights', 0, T0 - 86400 * 40, ['light.kitchen_downlights|1|100|0|0|0|0']),
+    slot('cover.living_room_blind', 0, T0 - 86400 * 7, ['cover.living_room_blind|1|40|3|-1|1|0']),
+    slot('light.kids_room_night_light', 2, T0 - 86400 * 90, ['light.kids_room_night_light|1|15|2|0|280|70']),
+  ]);
+  // the Orbit Remote integration's copy of the knob, as its websocket gives it to the card
+  const knob = { entry_id: 'demo', node: 'orbit_remote', title: 'Orbit Remote', device_id: 'dev_knob', layout: null,
+    scenes: knobScenes, pending_clear: [], stay_awake: false };
 
   const SCENES = {
     'scene.evening': { 'light.living_room_ceiling': ['on', 40], 'light.living_room_floor_lamp': ['on', 60], 'light.kitchen_downlights': ['off'], 'light.office_desk_lamp': ['off'] },
@@ -153,30 +179,37 @@
       set(eid, 'on', Object.assign({ brightness: modes[0] === 'onoff' ? null : bri }, d.hs_color ? { hs_color: d.hs_color, color_mode: 'hs' } : {}, d.color_temp_kelvin ? { color_temp_kelvin: d.color_temp_kelvin, color_mode: 'color_temp' } : {}, d.effect ? { effect: d.effect } : {}));
     };
     const ids = d => [].concat(d.entity_id || []);
-    // Home Assistant's saved frontend data (the layout lock and the Customise setup), kept in this browser for the demo
-    const subs = [], dataKey = m => 'homeRingDemo:' + (m.type.includes('user') ? 'user:' : 'all:') + m.key;
-    const readData = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+    // the integration: the card subscribes to the knob's copy; changes go to every subscriber
+    const subs = [], publish = () => subs.forEach(cb => cb(JSON.parse(JSON.stringify(knob))));
     hass = {
       states: Object.assign({}, states), entities, devices, areas, floors,
-      user: { name: 'Demo' }, language: 'en',
+      user: { name: 'Demo', is_admin: true }, language: 'en',
+      services: { esphome: { orbit_remote_set_rooms: {}, orbit_remote_try_vibration: {}, orbit_remote_clear_scene: {}, orbit_remote_set_scenes: {} } },
       connection: {
         subscribeMessage(cb, msg) {
-          const s = { k: dataKey(msg), cb }; subs.push(s);
-          Promise.resolve().then(() => cb({ value: readData(s.k) }));
-          return Promise.resolve(() => { const i = subs.indexOf(s); if (i >= 0) subs.splice(i, 1); });
+          if (msg.type !== 'orbit_remote/subscribe') return Promise.reject(new Error('unknown command'));
+          subs.push(cb); Promise.resolve().then(() => cb(JSON.parse(JSON.stringify(knob))));
+          return Promise.resolve(() => { const i = subs.indexOf(cb); if (i >= 0) subs.splice(i, 1); });
         },
       },
       callWS(msg) {
-        const k = dataKey(msg);
-        if (/\/set_(system|user)_data$/.test(msg.type)) {
-          try { if (msg.value == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(msg.value)); } catch (e) {}
-          subs.filter(s => s.k === k).forEach(s => s.cb({ value: msg.value == null ? null : msg.value }));
-          return Promise.resolve(null);
+        const awake = hass.states['binary_sensor.orbit_remote_awake'].state === 'on';
+        if (msg.type === 'orbit_remote/set_layout') {
+          knob.layout = msg.layout; publish();
+          window.dispatchEvent(new CustomEvent('knob-layout', { detail: msg.layout }));
+          return Promise.resolve({ sent: awake });
         }
-        return Promise.resolve({ value: readData(k) });
+        if (msg.type === 'orbit_remote/send') return Promise.resolve({ sent: awake });
+        if (msg.type === 'orbit_remote/set_stay_awake') { knob.stay_awake = msg.on; publish(); return Promise.resolve({ sent: awake }); }
+        if (msg.type === 'orbit_remote/clear_scene') {
+          knob.scenes[msg.key] = ''; if (!awake) knob.pending_clear.push(msg.key); publish();
+          return Promise.resolve({ sent: awake });
+        }
+        return Promise.reject(new Error('unknown command ' + msg.type));
       },
       callService(domain, service, data) {
         data = data || {};
+        if (domain === 'number' && service === 'set_value') set(data.entity_id, String(data.value));
         for (const eid of ids(data)) {
           const st = hass.states[eid]; if (!st) continue;
           if (domain === 'scene') {
@@ -185,6 +218,7 @@
           }
           else if (domain === 'cover' && service === 'toggle') { const o = st.state === 'open' || st.state === 'opening'; set(eid, o ? 'closed' : 'open', { current_position: o ? 0 : 100 }); }
           else if (service === 'toggle') { if (eid.startsWith('light.') && st.state !== 'on') lightOn(eid, {}); else set(eid, st.state === 'on' ? 'off' : 'on'); }
+          else if (domain === 'number') continue;
           else if (service === 'turn_on') { if (domain === 'light') lightOn(eid, data); else set(eid, domain === 'media_player' ? 'idle' : 'on'); }
           else if (service === 'turn_off') set(eid, 'off', domain === 'light' ? { brightness: null } : {});
           else if (service === 'set_temperature') set(eid, st.state, { temperature: data.temperature, hvac_action: data.temperature > st.attributes.current_temperature ? 'heating' : 'idle' });
@@ -222,5 +256,5 @@
     };
     return hass;
   }
-  window.HomeRingDemo = { makeHass };
+  window.OrbitDemo = { makeHass };
 })();

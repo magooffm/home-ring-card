@@ -1,0 +1,23 @@
+{
+  "domain": "orbit_remote",
+  "name": "Orbit Remote",
+  "after_dependencies": [
+    "esphome"
+  ],
+  "codeowners": [
+    "@magooffm"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/magooffm/orbit-remote",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/magooffm/orbit-remote/issues",
+  "requirements": [],
+  "version": "2.0.0"
+}

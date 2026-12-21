@@ -1,0 +1,22 @@
+# Orbit Remote: your knob's file for the ESPHome dashboard
+#
+# Create a new device in the ESPHome dashboard and replace its YAML with this file. The firmware itself comes
+# from GitHub (orbit-remote.yaml in this folder), so this file only holds what is yours. Your secrets.yaml needs:
+# wifi_ssid, wifi_password, knob_api_key (32 bytes, base64), and the knob's fixed address as knob_ip,
+# knob_gateway and knob_dns.
+#
+# To update the knob: Install again. ESPHome fetches the firmware at most once a day (refresh); it matches the
+# Orbit Remote integration of the same version.
+
+substitutions:
+  name: orbit-remote
+  # the same name as Home Assistant writes it in action names: dashes become underscores
+  ha_name: orbit_remote
+  friendly_name: Orbit Remote
+
+packages:
+  orbit_remote:
+    url: https://github.com/magooffm/orbit-remote
+    ref: main
+    files: [knob/esphome/orbit-remote.yaml]
+    refresh: 1d

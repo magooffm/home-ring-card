@@ -7,6 +7,7 @@
 
 namespace rooms_store {
 
+// the name from before the knob was called Orbit Remote: kept, so a renamed knob keeps its rooms and scenes
 static const char *const NS = "homering";
 static const char *const KEY = "rooms";
 

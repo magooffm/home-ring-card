@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag such as v1.7.1 and this makes a GitHub release with the card attached.
-# HACS (the Marketplace) then offers that version as an update.
+# Push a tag such as v2.0.1 and this makes a GitHub release. HACS (the Marketplace) then offers that version
+# as an update.
 on:
   push:
     tags: ["v*"]
@@ -15,15 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the tag matches the card's version
+      - name: Check the tag matches the integration's and the card's version
         run: |
-          v=$(grep -oP "HOME_RING_VERSION = '\K[^']+" dist/home-ring-card.js)
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
-            echo "The tag $GITHUB_REF_NAME does not match HOME_RING_VERSION ($v) in dist/home-ring-card.js"
-            exit 1
-          fi
+          m=$(python3 -c "import json; print(json.load(open('custom_components/orbit_remote/manifest.json'))['version'])")
+          c=$(grep -oP "ORBIT_VERSION = '\K[^']+" custom_components/orbit_remote/frontend/orbit-remote-panel.js)
+          k=$(grep -oP '^VERSION = "\K[^"]+' custom_components/orbit_remote/const.py)
+          for v in "$m" "$c" "$k"; do
+            if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+              echo "The tag $GITHUB_REF_NAME does not match the versions: manifest $m, card $c, const.py $k"
+              exit 1
+            fi
+          done
 
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/home-ring-card.js --title "Home Ring $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" --title "Orbit Remote $GITHUB_REF_NAME" --generate-notes

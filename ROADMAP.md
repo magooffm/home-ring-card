@@ -1,6 +1,6 @@
 # Roadmap
 
-Ideas for Home Ring, roughly in the order they build on each other. Nothing here is promised.
+Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build on each other. Nothing here is promised.
 
 ## Done in 1.5.0
 
@@ -31,38 +31,28 @@ Ideas for Home Ring, roughly in the order they build on each other. Nothing here
 
 - Choose what floor and room labels say: temperature, readings such as humidity or CO₂, and how many of each kind are on. One shared choice per level, and an own choice for any floor or room.
 
+## Done in 2.0.0
+
+- The card is now only the knob's editor, rebuilt around it; the old dashboard card stays in 1.7.3.
+  - A working copy of the knob, drawn as the knob draws it, from live states; turning only previews.
+  - Layout: rename (with a hint when the knob would cut a name), drag to reorder, rooms and floors of your own, things added from a list by their Home Assistant room, undo. Saved in a Home Assistant sensor the knob's rooms script reads.
+  - Settings: the outside temperature sensor, and the knob's own settings (step, send delay, dim and sleep times, vibrations with a try button, never sleep).
+  - Scenes: the knob's saved scenes, with their colours and dates; clear a slot.
+  - The knob's status (awake, battery) and Send now.
+- The knob: dim and sleep times as settings, an Awake sensor, and actions for the card (try a vibration, clear a scene).
+- Renamed to **Orbit Remote**, and packed as a Home Assistant integration (HACS type Integration) instead of a script and template sensors:
+  - It keeps the layout and the scenes' copy in Home Assistant's storage, sends the rooms and scenes when the knob wakes or the layout changes, clears scenes on a sleeping knob when it wakes, and keeps Never sleep for it. The editor is a panel in the sidebar (admins only); the integration has no entities of its own.
+  - Set up from Settings → Devices & services; it takes over Home Ring's layout and scenes.
+  - The knob's firmware can be used as an ESPHome package straight from the repository.
+  - Tests against Home Assistant's own test framework, run in the GitHub workflow with hassfest and the HACS check.
+
 ## Ideas
 
-### Positions, continued
+### Editor
 
-- Move single rooms and floors left or right, and make them bigger or smaller (kinds already have places).
-- A finer dial (12 or 16 spots), or dragging a slice round the ring.
-
-### Colours, continued
-
-- How a custom room colour combines with the temperature tint: today the tint wins when the room is warm or cold.
-- Accent colour for the panel and buttons.
-
-### PIN pad
-
-- **Alarm:** a keypad on the ring for arming and disarming. The code is passed to Home Assistant, which checks it, so this is as safe as Home Assistant's own keypad.
-- **Locks:** the same for locks that take a code to open.
-- **Locking things away:** mark any thing, room or group as "needs the PIN". Tapping it asks for a 4-digit code before its card opens or it can be switched.
-  - This is a guard against curious hands on a wall tablet, not real security: the card runs in the browser, and anyone who can reach another dashboard or Home Assistant's own controls can get round it. The README must say so.
-  - The PIN is stored hashed in the setup, never in plain text. Changing it needs an admin or the old PIN.
-  - Decide how long an unlock lasts (one action, or a minute or two).
-
-### Home Assistant's own cards in the panel
-
-- With `layout: full`, show real dashboard cards (tile, thermostat, media) in the side panel in place of the hand-built ones, with a card definition per kind, including installed custom cards.
-- Embedded cards follow the Home Assistant theme, so this goes with the Look setting.
-- Check on a real Home Assistant first: the helper for creating other cards is widely used but not a guaranteed interface.
-
-### Custom views
-
-- Views of your own beside By room and By system, for example "Downstairs evening" or "Kids".
-- Each picks kinds, rooms, groups or Home Assistant labels, and can be reordered or hidden.
-- Needs the built-in systems table turned into data.
+- **Live:** a switch (off by default) that makes the copy of the knob act for real: values are sent as the knob sends them, buttons switch, scenes restore.
+- **Looks:** a light look for the page around the knob; themes for the knob itself, chosen in the editor.
+- **Phone:** a layout for narrow screens, with touch turning.
 
 ### Knob: a smoother ring
 
@@ -80,29 +70,3 @@ For things run by helpers rather than devices, such as a party mode with its own
 - **Several panels of one kind** (one per room) open as a ring from one slice, with a dot for each one that is on.
 - **Set up in your copy of the script**, like the outside temperature, so no entity names live in the repo; a loop covers helpers that follow a naming pattern.
 - Keep the panels' data out of internal RAM: a panel can mean a dozen subscriptions.
-
-### Smaller things
-
-- Full name of a cut-off slice on hover or touch, shown in the centre.
-- "+5 more" slice for rooms with many tiny slices.
-- Search: type a name and the ring jumps there.
-
-- Hide scenes on screen (today that needs `scenes:` or `exclude` in YAML).
-- An "Unassigned" segment in the Everything view for things with no room in Home Assistant.
-- A visual card editor for the YAML options (cameras, alarm, heating, energy).
-- A live demo page again ("Try it without Home Assistant"). The demo in `demo/index.html` still works when opened from disk; rebuild it with `node demo/build.mjs`.
-- A new screenshot for `images/customise.jpg`, which still shows the old Customise button.
-
-### Technical overhaul
-
-The card is one hand-written file of about 2,000 lines with no build step and no tests. That was fine at 1,600 lines and is getting tight.
-
-- **Split into modules** (model, drawing, gestures, cards, Customise, storage) with a small build step that still produces the single `dist/home-ring-card.js` HACS needs.
-- **Tests:**
-  - Unit tests for the parts with no screen: building the tree, the setup (hide, rename, groups), the layout lock.
-  - A browser smoke test that drives the demo page through the main flows.
-  - Run both in the GitHub workflow next to the HACS check.
-- **One store for saved data.** The layout lock and the old corners store use an older mechanism than the Customise setup; fold them into one.
-- **Texts in one place**, so the card can be translated.
-- **Check on a real Home Assistant** that per-account saving works on the versions the card supports, and note the minimum version for it.
-- **Version and changelog:** tag releases so HACS can offer versions instead of the latest commit.

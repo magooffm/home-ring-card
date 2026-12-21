@@ -1,0 +1,657 @@
+# Orbit Remote: hardware test build
+#
+# Waveshare ESP32-S3-Knob-Touch-LCD-1.8. Checks the screen, touch, knob and vibration motor, then measures
+# how long the knob takes to be usable after waking from deep sleep. See README.md next to this file.
+#
+# Pins follow KrX3D/WaveShare-Knob-Esp32S3, which is tested on this board.
+
+substitutions:
+  name: orbit-remote
+  # the same name as Home Assistant writes it in action names: dashes become underscores
+  ha_name: orbit_remote
+  friendly_name: Orbit Remote
+  # a dimmable light to try the knob on, e.g. light.kitchen (kept in secrets.yaml as knob_test_light)
+  test_light: !secret knob_test_light
+  dim_after: 20s       # no touch or turn for this long: the screen dims
+  sleep_after: 40s     # then this much longer: deep sleep
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - rooms_store.h
+  on_boot:
+    - priority: 800
+      then:
+        # the backlight pin was held low through deep sleep; let the PWM drive it again
+        - lambda: |-
+            gpio_hold_dis(GPIO_NUM_47);
+            gpio_deep_sleep_hold_dis();
+            auto cause = esp_sleep_get_wakeup_cause();
+            if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+              uint64_t pins = esp_sleep_get_ext1_wakeup_status();
+              id(wake_reason) = (pins & (1ULL << 9)) ? "touch" : "knob";
+            } else {
+              id(wake_reason) = "power on";
+            }
+    - priority: -100
+      then:
+        - light.turn_on:
+            id: back_light
+            brightness: 80%
+        - lambda: id(t_screen) = millis();
+        # the rooms from last time, until Home Assistant sends them again
+        - lambda: |-
+            std::string text;
+            if (rooms_store::load(text)) id(take_rooms)->execute(text, false);
+        - script.execute: show_times
+        - script.execute: idle_timer
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+external_components:
+  # knob_encoder (in ./components): the knob gives one pulse on A per step clockwise and one on B per step
+  # anticlockwise, which the built-in rotary_encoder does not read. Counted in interrupts, so no step is lost.
+  - source:
+      type: local
+      path: components
+    components: [knob_encoder]
+  - source: github://RAR/esphome-drv2605@71d63d0c6a5fd337b952337058650f80ffdab6e1
+    components: [drv2605]
+
+logger:
+  level: DEBUG
+
+# reads the room list Home Assistant sends
+json:
+
+api:
+  encryption:
+    key: !secret knob_api_key
+  on_client_connected:
+    - lambda: if (id(t_api) == 0) id(t_api) = millis();
+    - script.execute: show_times
+    - component.update: wake_to_ha
+    # ask for the rooms; Home Assistant answers with set_rooms (the Orbit Remote integration)
+    - script.execute: ask_rooms
+  actions:
+    - action: set_rooms
+      variables:
+        rooms: string
+      then:
+        - script.execute:
+            id: take_rooms
+            text: !lambda return rooms;
+            save: true
+
+ota:
+  - platform: esphome
+    encryption:
+      key: !secret knob_api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # remembers the access point, so a wake skips the scan
+  fast_connect: true
+  # a fixed address skips asking the router (DHCP), which can take seconds on every wake
+  manual_ip:
+    static_ip: !secret knob_ip
+    gateway: !secret knob_gateway
+    subnet: 255.255.255.0
+    dns1: !secret knob_dns
+  on_connect:
+    - lambda: if (id(t_wifi) == 0) id(t_wifi) = millis();
+    - script.execute: show_times
+
+globals:
+  - id: stay_awake        # set in the Orbit Remote editor: while on, the knob only dims (for updates)
+    type: bool
+    initial_value: 'false'
+  - id: t_screen          # ms from wake to the screen showing
+    type: uint32_t
+    initial_value: '0'
+  - id: t_wifi            # ms from wake to Wi-Fi connected
+    type: uint32_t
+    initial_value: '0'
+  - id: t_api             # ms from wake to Home Assistant connected
+    type: uint32_t
+    initial_value: '0'
+  - id: wake_reason
+    type: std::string
+    initial_value: '"power on"'
+  - id: level             # the value the knob sets, 0-100
+    type: int
+    initial_value: '0'
+  - id: sent_level        # the last value sent to Home Assistant
+    type: int
+    initial_value: '-1'
+  - id: last_turn         # millis() of the last knob step
+    type: uint32_t
+    initial_value: '0'
+  - id: last_send         # millis() of the last command sent to Home Assistant
+    type: uint32_t
+    initial_value: '0'
+  - id: turn_speed        # knob steps per second, smoothed
+    type: float
+    initial_value: '0'
+  - id: rooms_text        # the room list as last taken ("v1|" + JSON), to save flash writes when unchanged
+    type: std::string
+  - id: rooms_summary     # e.g. "3 floors, 9 rooms, 31 things"
+    type: std::string
+    initial_value: '"No rooms yet"'
+  - id: rooms_fresh       # Home Assistant has sent the rooms since this connection
+    type: bool
+    initial_value: 'false'
+  - id: rooms_tries
+    type: int
+    initial_value: '0'
+
+# ---------- hardware ----------
+
+spi:
+  id: display_qspi
+  type: quad
+  clk_pin: 13
+  data_pins: [15, 16, 17, 18]
+
+i2c:
+  id: bus
+  sda: 11
+  scl: 12
+  scan: false
+
+display:
+  - platform: mipi_spi
+    id: main_display
+    model: JC3636W518V2
+    cs_pin: 14
+    reset_pin: 21
+    data_rate: 80MHz
+    color_order: rgb
+    invert_colors: true
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: cst816
+    id: touch
+    i2c_id: bus
+    display: main_display
+    interrupt_pin:
+      number: GPIO9
+      allow_other_uses: true   # also wakes the knob from deep sleep
+    reset_pin: GPIO10
+    on_touch:
+      - script.execute: idle_timer
+      - lvgl.label.update:
+          id: touch_label
+          text: !lambda 'char b[32]; snprintf(b, sizeof(b), "Touch at %d, %d", touch.x, touch.y); return std::string(b);'
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO47
+
+light:
+  - platform: monochromatic
+    id: back_light
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+    entity_category: config
+
+drv2605:
+  id: haptic
+  i2c_id: bus
+  motor_type: LRA
+  library: 6
+
+knob_encoder:
+  id: knob
+  # measured: a real click holds its pin low 9-220 ms; on every click the other pin flickers for 0-10 us,
+  # and the clicked pin chatters for up to 0.23 ms. A click counts after 3 ms low in a row.
+  min_pulse: 3ms
+  reversal_lockout: 40ms    # a step the other way this soon is bounce too
+  log_pulses: false         # true logs every pulse with its length, for tuning the two above
+  pin_a:
+    number: GPIO8
+    allow_other_uses: true
+  pin_b:
+    number: GPIO7
+    allow_other_uses: true
+  on_turn:
+    - script.execute: { id: turn, steps: !lambda return steps; }
+
+sensor:
+
+  # the test light's brightness as Home Assistant reports it, so the arc starts where the light is
+  - platform: homeassistant
+    id: ha_brightness
+    entity_id: ${test_light}
+    attribute: brightness
+    internal: true
+    on_value:
+      - lambda: |-
+          // the knob owns the value while in use: a fading Zigbee group reports old steps for a while
+          if (millis() - id(last_turn) < 4000 || millis() - id(last_send) < 4000 || id(send_level).is_running()) return;
+          id(level) = std::isnan(x) ? 0 : (int) roundf(x / 2.55f);
+          id(sent_level) = id(level);
+      - script.execute: show_level
+
+  - platform: adc
+    id: battery_voltage
+    name: Battery voltage
+    pin: GPIO1
+    attenuation: 12db
+    update_interval: 15s
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2.0
+    on_value:
+      - lvgl.label.update:
+          id: batt_label
+          text: !lambda 'char b[24]; snprintf(b, sizeof(b), "Battery %.2f V", x); return std::string(b);'
+
+  # how fast a wake is: these come in once per wake, so Home Assistant's history shows every wake
+  - platform: template
+    id: wake_to_wifi
+    name: Wake to Wi-Fi
+    unit_of_measurement: ms
+    entity_category: diagnostic
+    update_interval: never
+    lambda: return id(t_wifi);
+  - platform: template
+    id: wake_to_ha
+    name: Wake to Home Assistant
+    unit_of_measurement: ms
+    entity_category: diagnostic
+    update_interval: never
+    lambda: return id(t_api);
+    on_value:
+      - component.update: wake_to_wifi
+
+number:
+  - platform: template
+    id: send_delay
+    name: Send after the knob rests
+    unit_of_measurement: ms
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 200
+    max_value: 2000
+    step: 50
+    initial_value: 500      # pauses while adjusting are mostly under 0.4 s; much over 0.8 s feels slow
+  - platform: template
+    id: step_pct
+    name: Percent per knob step
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 10
+    step: 1
+    initial_value: 2
+  # try different feels from Home Assistant; the effect numbers are the DRV2605 library's (1-123)
+  - platform: template
+    id: fx_tick
+    name: Vibration for a knob step
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 24      # Sharp Tick 1
+  - platform: template
+    id: fx_end
+    name: Vibration at 0 and 100 %
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 1       # Strong Click
+  - platform: template
+    id: fx_tap
+    name: Vibration for a tap
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 123
+    step: 1
+    initial_value: 4       # Sharp Click
+
+deep_sleep:
+  id: deep
+  # wake on a knob step (A or B pulses low) or a touch (the touch chip pulls its interrupt low)
+  esp32_ext1_wakeup:
+    pins:
+      - { number: GPIO7, allow_other_uses: true }
+      - { number: GPIO8, allow_other_uses: true }
+      - { number: GPIO9, allow_other_uses: true }
+    mode: ANY_LOW
+
+button:
+  - platform: template
+    name: Sleep now
+    on_press:
+      - script.execute: go_to_sleep
+  - platform: restart
+    name: Restart
+    entity_category: diagnostic
+
+# ---------- behaviour ----------
+
+script:
+  # Asks Home Assistant for the rooms. Right after connecting, Home Assistant does not take actions from the
+  # knob yet (the request is dropped), so wait a moment and ask again until the rooms arrive.
+  - id: ask_rooms
+    mode: restart
+    then:
+      - lambda: |-
+          id(rooms_fresh) = false;
+          id(rooms_tries) = 0;
+      - while:
+          condition:
+            lambda: return !id(rooms_fresh) && id(rooms_tries) < 5;
+          then:
+            - delay: 1s
+            - lambda: id(rooms_tries)++;
+            - homeassistant.action:
+                action: orbit_remote.send_rooms
+                data:
+                  knob: ${ha_name}
+            - delay: 2s
+      - if:
+          condition:
+            lambda: return !id(rooms_fresh);
+          then:
+            - logger.log:
+                level: WARN
+                tag: rooms
+                format: "No rooms from Home Assistant: is the Orbit Remote integration set up for this knob?"
+
+  # the room list from Home Assistant (or from flash at boot): check it, log it, keep it, show a summary
+  - id: take_rooms
+    parameters:
+      text: string
+      save: bool
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          if (text.rfind("v1|", 0) != 0) {
+            ESP_LOGW("rooms", "Unknown room list format (%u bytes), update the Home Assistant script", text.size());
+            return;
+          }
+          JsonDocument doc = json::parse_json(text.substr(3));
+          JsonArray floors = doc["f"].as<JsonArray>();
+          if (floors.isNull()) {
+            ESP_LOGW("rooms", "Room list is not valid JSON (%u bytes)", text.size());
+            return;
+          }
+          int nf = 0, nr = 0, ni = 0;
+          for (JsonObject f : floors) {
+            nf++;
+            ESP_LOGI("rooms", "%s", f["n"] | "?");
+            for (JsonObject r : f["r"].as<JsonArray>()) {
+              nr++;
+              std::string kinds;
+              for (JsonObject i : r["i"].as<JsonArray>()) { ni++; kinds += (const char *) (i["k"] | "?"); }
+              ESP_LOGI("rooms", "  %s: %s", r["n"] | "?", kinds.c_str());
+            }
+          }
+          char buf[64];
+          snprintf(buf, sizeof(buf), "%d floors, %d rooms, %d things", nf, nr, ni);
+          id(rooms_summary) = buf;
+          ESP_LOGI("rooms", "%s (%u bytes, %s)", buf, text.size(), save ? "from Home Assistant" : "from flash");
+          // id(rooms_text) holds what flash has (loaded at boot), so flash is written only when the list changed
+          if (save && text != id(rooms_text))
+            ESP_LOGI("rooms", "%s", rooms_store::save(text) ? "Saved to flash" : "Could not save to flash");
+          id(rooms_text) = text;
+          if (save) id(rooms_fresh) = true;
+      - lvgl.label.update:
+          id: rooms_label
+          text: !lambda return id(rooms_summary).c_str();
+
+  # one knob step: 1 % (5 % when turning fast), a tick, an end-stop bump at 0 and 100 %
+  # steps since the last call (+ clockwise). Slow turning moves the set step; the faster you turn, the more
+  # each step moves, up to 4 times as much.
+  - id: turn
+    parameters:
+      steps: int
+    mode: queued
+    max_runs: 10
+    then:
+      - script.execute: idle_timer
+      - lambda: |-
+          uint32_t now = millis(), dt = now - id(last_turn);
+          id(last_turn) = now;
+          float sps = dt > 400 ? 0.0f : abs(steps) * 1000.0f / std::max<uint32_t>(dt, 10);
+          id(turn_speed) = dt > 400 ? sps : 0.5f * id(turn_speed) + 0.5f * sps;   // steps per second, smoothed
+          float v = id(turn_speed);
+          int mult = v > 25 ? 4 : v > 14 ? 3 : v > 7 ? 2 : 1;
+          int was = id(level);
+          id(level) = std::max(0, std::min(100, was + steps * (int) id(step_pct).state * mult));
+          ESP_LOGD("knob", "%+d steps, %.0f steps/s, x%d -> %d %%", steps, v, mult, id(level));
+          int fx = (id(level) == was || id(level) == 0 || id(level) == 100) ? (int) id(fx_end).state : (int) id(fx_tick).state;
+          id(haptic).play_effect(fx);
+      - script.execute: show_level
+      - script.execute: send_level   # restarts the wait: the value is sent once the knob rests
+
+  # send once, after the knob has rested for "Send after the knob rests": each step restarts the wait,
+  # so adjusting never sends half-way values (one command per adjustment also suits Zigbee groups, where
+  # a stream of commands queues up and plays out for seconds). The arc is dimmed while a value waits.
+  - id: send_level
+    mode: restart
+    then:
+      - lvgl.arc.update:
+          id: level_arc
+          indicator:
+            arc_color: 0x7A5C2A
+      - delay: !lambda return (uint32_t) id(send_delay).state;
+      - if:
+          condition:
+            lambda: return id(sent_level) != id(level);
+          then:
+            - lambda: |-
+                id(sent_level) = id(level);
+                id(last_send) = millis();
+            - if:
+                condition:
+                  lambda: return id(sent_level) <= 0;
+                then:
+                  - homeassistant.action:
+                      action: light.turn_off
+                      data:
+                        entity_id: ${test_light}
+                else:
+                  - homeassistant.action:
+                      action: light.turn_on
+                      data:
+                        entity_id: ${test_light}
+                        brightness_pct: !lambda return id(sent_level);
+      - lvgl.arc.update:
+          id: level_arc
+          indicator:
+            arc_color: 0xFFB638
+
+  - id: show_level
+    then:
+      - lvgl.arc.update:
+          id: level_arc
+          value: !lambda return id(level);
+      - lvgl.label.update:
+          id: level_label
+          text: !lambda 'return std::to_string(id(level)) + " %";'
+
+  - id: show_times
+    then:
+      - lvgl.label.update:
+          id: time_label
+          text: !lambda |-
+            char b[96];
+            auto ms = [](uint32_t t, char *out, size_t n) { if (t) snprintf(out, n, "%.1f s", t / 1000.0f); else snprintf(out, n, "..."); };
+            char s[12], w[12], h[12];
+            ms(id(t_screen), s, sizeof(s)); ms(id(t_wifi), w, sizeof(w)); ms(id(t_api), h, sizeof(h));
+            snprintf(b, sizeof(b), "Woke by %s\nScreen %s  Wi-Fi %s  HA %s", id(wake_reason).c_str(), s, w, h);
+            return std::string(b);
+
+  # any touch or turn: full brightness, then dim, then sleep (unless the stay-awake switch is on)
+  - id: idle_timer
+    mode: restart
+    then:
+      - light.turn_on:
+          id: back_light
+          brightness: 80%
+      - delay: ${dim_after}
+      - light.turn_on:
+          id: back_light
+          brightness: 15%
+      - delay: ${sleep_after}
+      - if:
+          condition:
+            lambda: return id(stay_awake);
+          then:
+            - logger.log: "Stay awake is on: not sleeping"
+          else:
+            - script.execute: go_to_sleep
+
+  - id: go_to_sleep
+    then:
+      - light.turn_off: back_light
+      - delay: 50ms
+      # vibration driver to standby; keep the backlight pin low while asleep, or the screen can light up and
+      # drain the battery
+      - lambda: |-
+          id(haptic).standby();
+          gpio_set_direction(GPIO_NUM_47, GPIO_MODE_OUTPUT);
+          gpio_set_level(GPIO_NUM_47, 0);
+          gpio_hold_en(GPIO_NUM_47);
+          gpio_deep_sleep_hold_en();
+      - deep_sleep.enter: deep
+
+# ---------- the test screen ----------
+
+lvgl:
+  displays: [main_display]
+  touchscreens: [touch]
+  bg_color: 0x0A0F16
+  pages:
+    - id: test_page
+      bg_color: 0x0A0F16
+      on_click:
+        - drv2605.play_effect:
+            id: haptic
+            effect: !lambda return (int) id(fx_tap).state;
+        - homeassistant.action:
+            action: light.toggle
+            data:
+              entity_id: ${test_light}
+      widgets:
+        # edge rings: how much of the screen the bezel hides (red = 178 px from the centre, amber 170, green 160)
+        - obj:
+            align: CENTER
+            width: 356
+            height: 356
+            radius: 178
+            bg_opa: TRANSP
+            border_width: 2
+            border_color: 0xFF5A5A
+            clickable: false
+        - obj:
+            align: CENTER
+            width: 340
+            height: 340
+            radius: 170
+            bg_opa: TRANSP
+            border_width: 2
+            border_color: 0xFFB638
+            clickable: false
+        - obj:
+            align: CENTER
+            width: 320
+            height: 320
+            radius: 160
+            bg_opa: TRANSP
+            border_width: 2
+            border_color: 0x39D98A
+            clickable: false
+        - arc:
+            id: level_arc
+            align: CENTER
+            width: 290
+            height: 290
+            start_angle: 135
+            end_angle: 45
+            min_value: 0
+            max_value: 100
+            value: 0
+            adjustable: false
+            clickable: false
+            arc_width: 14
+            arc_color: 0x1B2533
+            indicator:
+              arc_width: 14
+              arc_color: 0xFFB638
+            knob:
+              bg_opa: TRANSP
+        - label:
+            id: rooms_label
+            align: CENTER
+            y: -74
+            text_font: montserrat_14
+            text_color: 0x8A97A6
+            text: "No rooms yet"
+        - label:
+            id: level_label
+            align: CENTER
+            y: -18
+            text_font: montserrat_48
+            text_color: 0xEEF4F9
+            text: "0 %"
+        - label:
+            align: CENTER
+            y: 26
+            text_font: montserrat_16
+            text_color: 0xA7B2BE
+            text: "Turn the knob, tap to switch"
+        - label:
+            id: touch_label
+            align: CENTER
+            y: 52
+            text_font: montserrat_14
+            text_color: 0x8A97A6
+            text: "Touch: -"
+        - label:
+            id: time_label
+            align: CENTER
+            y: 86
+            text_font: montserrat_14
+            text_color: 0xEEF4F9
+            text_align: CENTER
+            text: "Woke by ..."
+        - label:
+            id: batt_label
+            align: CENTER
+            y: 122
+            text_font: montserrat_12
+            text_color: 0x8A97A6
+            text: "Battery -"

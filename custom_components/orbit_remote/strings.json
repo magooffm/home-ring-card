@@ -1,0 +1,31 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Orbit Remote",
+        "description": "Pick your knob. It shows up here once it has connected to Home Assistant with the Orbit Remote firmware: turn it to wake it.",
+        "data": {
+          "node": "Knob"
+        }
+      }
+    },
+    "error": {
+      "no_knob": "No knob found. Turn the knob to wake it, wait a few seconds and press Submit again. It needs the Orbit Remote firmware and must be added to Home Assistant as an ESPHome device."
+    },
+    "abort": {
+      "already_configured": "This knob is already set up."
+    }
+  },
+  "services": {
+    "send_rooms": {
+      "name": "Send the rooms",
+      "description": "Sends the layout and the scenes to the knob. The knob calls this itself each time it connects.",
+      "fields": {
+        "knob": {
+          "name": "Knob",
+          "description": "The knob's name as in its action names. Empty: every knob."
+        }
+      }
+    }
+  }
+}

@@ -16,6 +16,22 @@ jobs:
       - name: HACS validation
         uses: "hacs/action@main"
         with:
-          category: "plugin"
-          # topics only help people find the repository; installing from the Marketplace works without them
-          ignore: "topics"
+          category: "integration"
+          # topics and brands only help people find the repository; installing it as a custom repository works without them
+          ignore: "topics brands"
+
+  hassfest:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  tests:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest-homeassistant-custom-component
+      - run: pytest -q

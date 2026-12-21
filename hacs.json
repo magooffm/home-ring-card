@@ -1,6 +1,5 @@
 {
-  "name": "Home Ring",
-  "filename": "home-ring-card.js",
+  "name": "Orbit Remote",
   "render_readme": true,
-  "homeassistant": "2024.4.0"
+  "homeassistant": "2025.4.0"
 }
